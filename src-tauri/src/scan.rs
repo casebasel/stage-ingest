@@ -33,11 +33,24 @@ pub(crate) const HOCHLADEN: &str = "ingest://hochladen";
 /// Hintergrund-Platz des Uploads und welche Scans gerade in Arbeit sind.
 #[derive(Default)]
 pub(crate) struct Scans {
-    /// Ein Upload zur Zeit. Läuft neben Einlesen und Prüfen (Marlon 04.12.2026: sonst ist der Upload der Flaschenhals).
+    /// Platz „Übertragen“: ein Scan zur Zeit. Läuft neben dem Einlesen (Marlon 04.12.2026: sonst ist der Upload der
+    /// Flaschenhals) und neben dem Prüfen eines anderen Scans.
     pub(crate) hochladen: Arc<AtomicBool>,
-    abbruch: Arc<AtomicBool>,
-    /// Scanordner (Name), die gerade eingelesen oder hochgeladen werden: derselbe Scan nie in beidem zugleich.
+    /// Platz „Prüfen auf dem NAS“: ein Scan zur Zeit, während schon der nächste überträgt (Marlon 04.12.2026).
+    pub(crate) pruefen: Arc<AtomicBool>,
+    abbruch_hoch: Arc<AtomicBool>,
+    abbruch_pruefen: Arc<AtomicBool>,
+    /// Scanordner (Name), die gerade eingelesen, übertragen oder geprüft werden: derselbe Scan nie in zweien zugleich.
     in_arbeit: Arc<Mutex<Vec<String>>>,
+    /// Übertragen, aber noch nicht geprüft (je Quelle): die Kaskade trägt die beim Übertragen gerechneten Prüfsummen
+    /// der Quelle, gegen die das Prüfen das NAS zurückliest. Geht sie verloren (Neustart), überträgt der nächste Lauf
+    /// nichts neu, liest nur die Quelle nochmals.
+    uebertragen: Arc<Mutex<std::collections::HashMap<PathBuf, Uebertragung>>>,
+}
+
+struct Uebertragung {
+    ziel: PathBuf,
+    kaskade: kaskade::Kaskade,
 }
 
 /// Belegt einen Scan für einen Vorgang; gibt ihn am Ende frei, auch bei einem Fehler.
@@ -588,33 +601,37 @@ pub(crate) struct UploadErgebnis {
     hinweise: Vec<String>,
 }
 
-/// Lädt die geprüfte Kopie `quelle` (`…/11_SCAN/<Scan>` auf der SSD) in dieselbe Struktur unter `nas_basis` hoch.
-/// Fortsetzbar; läuft neben einem Einlesen. Danach Merkdatei für die Ada mit `stufe`.
-#[tauri::command]
-pub(crate) async fn scan_hochladen(
-    app: AppHandle,
-    scans: State<'_, Scans>,
-    quelle: PathBuf,
-    nas_basis: PathBuf,
-    stufe: Stufe,
-    mindest_kopien: usize,
-) -> Result<UploadErgebnis, String> {
-    let name = ordnername(&quelle);
-    if scans.hochladen.swap(true, Ordering::SeqCst) {
-        return Err("Es läuft schon ein Upload. Danach geht es mit dem nächsten Scan weiter.".into());
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UebertragenErgebnis {
+    scan: String,
+    ziel: PathBuf,
+    vorher: UploadStand,
+    /// Schon früher vollständig hochgeladen und geprüft: nichts übertragen, das Prüfen schliesst nur noch ab.
+    schon_fertig: bool,
+}
+
+/// Belegt einen Platz (Übertragen oder Prüfen) und den Scan, führt `f` im Hintergrund aus und gibt beides frei.
+async fn im_platz<T: Send + 'static>(
+    platz: &Arc<AtomicBool>,
+    besetzt: &str,
+    scans: &Scans,
+    name: &str,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if platz.swap(true, Ordering::SeqCst) {
+        return Err(besetzt.into());
     }
-    let aktiv = Arc::clone(&scans.hochladen);
-    let in_arbeit = match belegen(&scans, &name) {
+    let aktiv = Arc::clone(platz);
+    let in_arbeit = match belegen(scans, name) {
         Ok(b) => b,
         Err(e) => {
             aktiv.store(false, Ordering::SeqCst);
             return Err(e);
         }
     };
-    scans.abbruch.store(false, Ordering::SeqCst);
-    let abbruch = Arc::clone(&scans.abbruch);
     let ergebnis = tauri::async_runtime::spawn_blocking(move || {
-        let r = hochladen(&app, &quelle, &nas_basis, stufe, mindest_kopien, &abbruch);
+        let r = f();
         drop(in_arbeit);
         r
     })
@@ -625,25 +642,70 @@ pub(crate) async fn scan_hochladen(
     ergebnis
 }
 
-/// Bricht den Upload ab; alles Übertragene bleibt für das Fortsetzen stehen.
+/// Schritt 1 des Uploads: überträgt die geprüfte Kopie `quelle` (`…/11_SCAN/<Scan>` auf der SSD) in dieselbe Struktur
+/// unter `nas_basis`, fortsetzbar. Danach wartet der Scan auf [`scan_pruefen`]; derweil kann der nächste übertragen.
+#[tauri::command]
+pub(crate) async fn scan_uebertragen(
+    app: AppHandle,
+    scans: State<'_, Scans>,
+    quelle: PathBuf,
+    nas_basis: PathBuf,
+) -> Result<UebertragenErgebnis, String> {
+    let name = ordnername(&quelle);
+    scans.abbruch_hoch.store(false, Ordering::SeqCst);
+    let abbruch = Arc::clone(&scans.abbruch_hoch);
+    let ablage = Arc::clone(&scans.uebertragen);
+    let besetzt = "Es überträgt schon ein Scan. Danach geht es mit dem nächsten weiter.";
+    im_platz(&scans.hochladen, besetzt, &scans, &name, move || {
+        uebertragen(&app, &quelle, &nas_basis, &abbruch, &ablage)
+    })
+    .await
+}
+
+/// Schritt 2: liest das NAS-Ziel ganz zurück und prüft es gegen die beim Übertragen gerechneten Prüfsummen; danach
+/// Bericht, Zusammenfassung und Merkdatei für die Ada mit `stufe`. Bei einem Fehler (Netz) bleibt die Übertragung
+/// gemerkt, und nur das Prüfen wird wiederholt.
+#[tauri::command]
+pub(crate) async fn scan_pruefen(
+    app: AppHandle,
+    scans: State<'_, Scans>,
+    quelle: PathBuf,
+    nas_basis: PathBuf,
+    stufe: Stufe,
+    mindest_kopien: usize,
+) -> Result<UploadErgebnis, String> {
+    let name = ordnername(&quelle);
+    scans.abbruch_pruefen.store(false, Ordering::SeqCst);
+    let abbruch = Arc::clone(&scans.abbruch_pruefen);
+    let ablage = Arc::clone(&scans.uebertragen);
+    let besetzt = "Es wird schon ein Scan auf dem NAS geprüft. Danach geht es mit dem nächsten weiter.";
+    im_platz(&scans.pruefen, besetzt, &scans, &name, move || {
+        pruefen(&app, &quelle, &nas_basis, stufe, mindest_kopien, &abbruch, &ablage)
+    })
+    .await
+}
+
+/// Hält Übertragen und Prüfen an; alles Übertragene bleibt für das Fortsetzen stehen.
 #[tauri::command]
 pub(crate) fn scan_hochladen_abbrechen(scans: State<'_, Scans>) {
-    scans.abbruch.store(true, Ordering::SeqCst);
+    scans.abbruch_hoch.store(true, Ordering::SeqCst);
+    scans.abbruch_pruefen.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command]
 pub(crate) fn scan_hochladen_laeuft(scans: State<'_, Scans>) -> bool {
-    scans.hochladen.load(Ordering::SeqCst)
+    scans.hochladen.load(Ordering::SeqCst) || scans.pruefen.load(Ordering::SeqCst)
 }
 
-fn hochladen(
-    app: &AppHandle,
-    quelle: &Path,
-    nas_basis: &Path,
-    stufe: Stufe,
-    mindest_kopien: usize,
-    abbruch: &AtomicBool,
-) -> Result<UploadErgebnis, String> {
+/// Was Übertragen und Prüfen gemeinsam brauchen: Ziel auf dem NAS, Kennungen beider Kopien, Zusammenfassung.
+struct UploadZiel {
+    name: String,
+    ziel: PathBuf,
+    kennungen: [Kennung; 2],
+    zusammenfassung: scan::Zusammenfassung,
+}
+
+fn upload_ziel(quelle: &Path, nas_basis: &Path) -> Result<UploadZiel, String> {
     let name = ordnername(quelle);
     let (_, rel) = scan::relativ_zur_ablage(quelle)
         .ok_or_else(|| format!("{} liegt nicht in einer Drehstruktur (…/11_SCAN/<Scan>).", quelle.display()))?;
@@ -653,14 +715,85 @@ fn hochladen(
     if !nas_basis.is_dir() {
         return Err(format!("NAS nicht erreichbar: {}", nas_basis.display()));
     }
-    // Wie beim Einlesen: Die Ablage bekommt ihre Merkdatei (feste ID), falls sie fehlt.
-    ingest_kern::ablage::sicherstellen(nas_basis, crate::plate::ulid_aehnlich)
-        .map_err(|e| format!("{}: Merkdatei der Ablage nicht angelegt: {e}", nas_basis.display()))?;
+    let zusammenfassung = scan::zusammenfassung_lesen(quelle).ok_or_else(|| {
+        format!("{} hat keine Zusammenfassung des Einlesens (04_BERICHTE/{name}{}).", quelle.display(), scan::ENDUNG)
+    })?;
     let ziel = nas_basis.join(&rel);
-    let version = app.package_info().version.to_string();
     let k_quelle = geraet::kennung(quelle).map_err(|e| format!("{}: {e}", quelle.display()))?;
     let ort = struktur::vorhandener_vorfahr(&ziel).unwrap_or(nas_basis);
     let k_ziel = geraet::kennung(ort).map_err(|e| format!("{}: {e}", ziel.display()))?;
+    Ok(UploadZiel { name, ziel, kennungen: [k_quelle, k_ziel], zusammenfassung })
+}
+
+type Uebertragungen = Arc<Mutex<std::collections::HashMap<PathBuf, Uebertragung>>>;
+
+fn uebertragen(
+    app: &AppHandle,
+    quelle: &Path,
+    nas_basis: &Path,
+    abbruch: &AtomicBool,
+    ablage: &Uebertragungen,
+) -> Result<UebertragenErgebnis, String> {
+    let u = upload_ziel(quelle, nas_basis)?;
+    // Wie beim Einlesen: Die Ablage bekommt ihre Merkdatei (feste ID), falls sie fehlt.
+    ingest_kern::ablage::sicherstellen(nas_basis, crate::plate::ulid_aehnlich)
+        .map_err(|e| format!("{}: Merkdatei der Ablage nicht angelegt: {e}", nas_basis.display()))?;
+    let vorher = kaskade::upload_stand(quelle, &u.ziel);
+    let mut e =
+        UebertragenErgebnis { scan: u.name.clone(), ziel: u.ziel.clone(), vorher: vorher.clone(), schon_fertig: false };
+    match vorher {
+        UploadStand::Abweichend { grund } => {
+            Err(format!("{} existiert schon auf dem NAS und passt nicht zu dieser Kopie ({grund}).", u.ziel.display()))
+        }
+        UploadStand::Fertig => {
+            e.schon_fertig = true;
+            Ok(e)
+        }
+        UploadStand::Neu | UploadStand::Unterbrochen { .. } => {
+            if let Some(drehordner) = u.ziel.parent().and_then(Path::parent) {
+                struktur::anlegen(drehordner).map_err(|x| format!("{}: {x}", drehordner.display()))?;
+            }
+            let (mut gesamt, mut gelesen) = (0u64, 0u64);
+            let melde = |bytes: u64, gesamt: u64, datei: Option<String>| {
+                let f = UploadFortschritt { scan: u.name.clone(), phase: "kopieren", bytes, gesamt, datei };
+                let _ = app.emit(HOCHLADEN, f);
+            };
+            let k = kaskade::uebertragen(quelle, &u.ziel, &u.kennungen, abbruch, |m| {
+                if let ingest_kern::ablauf::Meldung::Kopieren(m) = m {
+                    match m {
+                        ingest_kern::kopie::Meldung::Begonnen { bytes, .. } => {
+                            gesamt = bytes;
+                            melde(0, gesamt, None);
+                        }
+                        ingest_kern::kopie::Meldung::Bytes { gelesen: g } => {
+                            gelesen = g;
+                            melde(gelesen, gesamt, None);
+                        }
+                        ingest_kern::kopie::Meldung::Datei { pfad, .. } => melde(gelesen, gesamt, Some(pfad)),
+                        _ => {}
+                    }
+                }
+            })?;
+            ablage
+                .lock()
+                .map_err(|x| x.to_string())?
+                .insert(quelle.to_path_buf(), Uebertragung { ziel: u.ziel.clone(), kaskade: k });
+            Ok(e)
+        }
+    }
+}
+
+fn pruefen(
+    app: &AppHandle,
+    quelle: &Path,
+    nas_basis: &Path,
+    stufe: Stufe,
+    mindest_kopien: usize,
+    abbruch: &AtomicBool,
+    ablage: &Uebertragungen,
+) -> Result<UploadErgebnis, String> {
+    let UploadZiel { name, ziel, kennungen, zusammenfassung: mut z } = upload_ziel(quelle, nas_basis)?;
+    let version = app.package_info().version.to_string();
     let vorher = kaskade::upload_stand(quelle, &ziel);
     let mut e = UploadErgebnis {
         scan: name.clone(),
@@ -674,94 +807,89 @@ fn hochladen(
         bericht: None,
         hinweise: vec![],
     };
-    let mut z = scan::zusammenfassung_lesen(quelle).ok_or_else(|| {
-        format!("{} hat keine Zusammenfassung des Einlesens (04_BERICHTE/{name}{}).", quelle.display(), scan::ENDUNG)
-    })?;
-    match vorher {
-        UploadStand::Abweichend { grund } => {
-            return Err(format!(
-                "{} existiert schon auf dem NAS und passt nicht zu dieser Kopie ({grund}).",
-                ziel.display()
-            ))
-        }
-        UploadStand::Fertig => e.fertig = true,
-        UploadStand::Neu | UploadStand::Unterbrochen { .. } => {
-            if let Some(drehordner) = ziel.parent().and_then(Path::parent) {
-                struktur::anlegen(drehordner).map_err(|x| format!("{}: {x}", drehordner.display()))?;
+    let gemerkt = ablage.lock().map_err(|x| x.to_string())?.remove(quelle);
+    if vorher == UploadStand::Fertig {
+        e.fertig = true;
+    } else {
+        let Some(u) = gemerkt.filter(|u| u.ziel == ziel) else {
+            return Err(format!("{NOCH_NICHT}: {name}"));
+        };
+        // Fortschritt beim Zurücklesen (eine 7-GB-Datei dauert übers Netz Minuten): zweimal je Sekunde melden.
+        let gesamt: u64 = u.kaskade.kopie.dateien.iter().map(|d| d.groesse).sum();
+        let gelesen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let fertig = Arc::new(AtomicBool::new(false));
+        let ticker = {
+            let (app, gelesen, fertig, name) = (app.clone(), Arc::clone(&gelesen), Arc::clone(&fertig), name.clone());
+            std::thread::spawn(move || {
+                while !fertig.load(Ordering::SeqCst) {
+                    let bytes = gelesen.load(Ordering::Relaxed);
+                    let f = UploadFortschritt { scan: name.clone(), phase: "pruefen", bytes, gesamt, datei: None };
+                    let _ = app.emit(HOCHLADEN, f);
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            })
+        };
+        let r = kaskade::abschliessen(
+            quelle,
+            &ziel,
+            &u.kaskade,
+            &kennungen,
+            mindest_kopien,
+            "Stage Ingest",
+            &version,
+            abbruch,
+            Some(&gelesen),
+            |_| {},
+        );
+        fertig.store(true, Ordering::SeqCst);
+        let _ = ticker.join();
+        let h = match r {
+            Ok(h) => h,
+            Err(x) => {
+                // Netz weg oder angehalten: Übertragung bleibt gemerkt, nur das Prüfen wird wiederholt.
+                if let Ok(mut a) = ablage.lock() {
+                    a.insert(quelle.to_path_buf(), u);
+                }
+                return Err(x);
             }
-            let mut gesamt = 0u64;
-            let mut gelesen = 0u64;
-            let melde = |phase: &'static str, bytes: u64, gesamt: u64, datei: Option<String>| {
-                let _ = app.emit(HOCHLADEN, UploadFortschritt { scan: name.clone(), phase, bytes, gesamt, datei });
+        };
+        e.fertig = h.urteile.get(1).is_some_and(Urteil::gut);
+        e.entfernt = h.entfernt.clone();
+        if e.fertig {
+            let mut fuer_bericht = h.kopie.clone();
+            fuer_bericht.dateien.retain(|d| !d.pfad.starts_with("ascmhl/"));
+            let mut freigabe = h.freigabe.clone();
+            ampel_in_freigabe(&mut freigabe, &z.pruefung);
+            freigabe.hinweise.push(format!(
+                "Upload aus {}: übertragen und gegen die Prüfsummen der Kamera (ASC MHL) geprüft.",
+                quelle.display()
+            ));
+            let angaben = ingest_bericht::Angaben {
+                version: &version,
+                mit_md5: true,
+                projekt: z.projekt.clone().into_iter().collect(),
+                clips: vec![],
+                scan: Some(bericht_scan(&z.pruefung)),
             };
-            let h = kaskade::hochladen(
-                quelle,
-                &ziel,
-                &[k_quelle.clone(), k_ziel.clone()],
-                mindest_kopien,
-                "Stage Ingest",
-                &version,
-                abbruch,
-                |m| match m {
-                    ingest_kern::ablauf::Meldung::Kopieren(ingest_kern::kopie::Meldung::Begonnen { bytes, .. }) => {
-                        gesamt = bytes;
-                        melde("kopieren", 0, gesamt, None);
-                    }
-                    ingest_kern::ablauf::Meldung::Kopieren(ingest_kern::kopie::Meldung::Bytes { gelesen: g }) => {
-                        gelesen = g;
-                        melde("kopieren", gelesen, gesamt, None);
-                    }
-                    ingest_kern::ablauf::Meldung::Kopieren(ingest_kern::kopie::Meldung::Datei { pfad, .. }) => {
-                        melde("kopieren", gelesen, gesamt, Some(pfad));
-                    }
-                    ingest_kern::ablauf::Meldung::Pruefen { .. } => melde("pruefen", gesamt, gesamt, None),
-                    _ => {}
-                },
-            )?;
-            e.fertig = h.urteile.get(1).is_some_and(Urteil::gut);
-            e.entfernt = h.entfernt.clone();
-            if e.fertig {
-                let mut fuer_bericht = h.kopie.clone();
-                fuer_bericht.dateien.retain(|d| !d.pfad.starts_with("ascmhl/"));
-                let mut freigabe = h.freigabe.clone();
-                ampel_in_freigabe(&mut freigabe, &z.pruefung);
-                freigabe.hinweise.push(format!(
-                    "Upload aus {}: übertragen und gegen die Prüfsummen der Kamera (ASC MHL) geprüft.",
-                    quelle.display()
-                ));
-                let angaben = ingest_bericht::Angaben {
-                    version: &version,
-                    mit_md5: true,
-                    projekt: z.projekt.clone().into_iter().collect(),
-                    clips: vec![],
-                    scan: Some(bericht_scan(&z.pruefung)),
-                };
-                e.bericht = ingest_bericht::pdf(
-                    &fuer_bericht,
-                    &h.urteile,
-                    &[k_quelle.clone(), k_ziel.clone()],
-                    &freigabe,
-                    1,
-                    &angaben,
-                )
+            e.bericht = ingest_bericht::pdf(&fuer_bericht, &h.urteile, &kennungen, &freigabe, 1, &angaben)
                 .map_err(|x| x.to_string())
                 .and_then(|pdf| ingest_bericht::schreiben(&ziel, &pdf, &h.kopie.beginn).map_err(|x| x.to_string()))
                 .map_err(|x| e.hinweise.push(format!("Bericht nicht geschrieben: {x}")))
                 .ok();
-                e.freigabe = Some(freigabe);
-            } else {
-                e.freigabe = Some(h.freigabe.clone());
-            }
-            e.urteile = h.urteile;
+            e.freigabe = Some(freigabe);
+        } else {
+            e.freigabe = Some(h.freigabe.clone());
         }
+        e.urteile = h.urteile;
     }
     if e.fertig {
+        let [k_quelle, k_ziel] = &kennungen;
         // Zusammenfassung auf beiden Kopien: NAS als Kopie dazu, Freigabe neu.
         if !z.kopien.iter().any(|k| k.art == "nas" && k.geraet == k_ziel.wert) {
-            z.kopien.push(kopie_eintrag(&ziel, &k_ziel));
+            z.kopien.push(kopie_eintrag(&ziel, k_ziel));
         }
         if !z.kopien.iter().any(|k| k.geraet == k_quelle.wert) {
-            z.kopien.push(kopie_eintrag(quelle, &k_quelle));
+            z.kopien.push(kopie_eintrag(quelle, k_quelle));
         }
         z.mindest_kopien = mindest_kopien;
         z.unabhaengige_kopien = unabhaengig(&z.kopien).max(e.freigabe.as_ref().map_or(0, |f| f.unabhaengige_kopien));
@@ -786,6 +914,9 @@ fn hochladen(
     }
     Ok(e)
 }
+
+/// Anfang der Meldung, wenn zum Prüfen keine Übertragung gemerkt ist: Die Oberfläche überträgt dann nochmals.
+const NOCH_NICHT: &str = "Noch nicht übertragen";
 
 /// SLAM oder volle Berechnung nachbestellen (oder eine niedrigere Stufe nie): schreibt die Merkdatei neu.
 #[tauri::command]

@@ -178,17 +178,25 @@ const antworten: Record<string, (a: Record<string, unknown>) => unknown> = {
       nachtraege: [],
     };
   },
-  scan_hochladen: async (a) => {
+  scan_uebertragen: async (a) => {
+    const quelle = String(a.quelle);
+    const scan = quelle.split("/").pop()!;
+    const gesamt = 7.0e9;
+    for (let i = 0; i <= 20; i++) {
+      await warte(400);
+      await emit("ingest://hochladen", { scan, phase: "kopieren", bytes: (gesamt * i) / 20, gesamt, datei: "2026-10-16-114325.xbin" });
+    }
+    return { scan, ziel: quelle.replace(ZIELE[0], ZIELE[1]), vorher: { art: "neu" }, schonFertig: false };
+  },
+  scan_pruefen: async (a) => {
     const quelle = String(a.quelle);
     const scan = quelle.split("/").pop()!;
     const gesamt = 7.0e9;
     for (let i = 0; i <= 30; i++) {
       await warte(400);
-      await emit("ingest://hochladen", { scan, phase: "kopieren", bytes: (gesamt * i) / 30, gesamt, datei: "2026-10-16-114325.xbin" });
+      await emit("ingest://hochladen", { scan, phase: "pruefen", bytes: (gesamt * i) / 30, gesamt, datei: null });
     }
-    await emit("ingest://hochladen", { scan, phase: "pruefen", bytes: gesamt, gesamt, datei: null });
-    await warte(2000);
-    return { scan, ziel: quelle.replace(ZIELE[0], ZIELE[1]), vorher: { art: "neu" }, fertig: true, freigabe: null, urteile: [], entfernt: [], auftrag: null, bericht: null, hinweise: [] };
+    return { scan, ziel: quelle.replace(ZIELE[0], ZIELE[1]), vorher: { art: "unterbrochen" }, fertig: true, freigabe: null, urteile: [], entfernt: [], auftrag: null, bericht: null, hinweise: [] };
   },
   scan_hochladen_abbrechen: () => null,
   // NAS als Upload-Ziel (?nas=kein: nicht eingerichtet und nicht verbunden).

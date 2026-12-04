@@ -48,6 +48,18 @@ pub fn zurueckpruefen(
     zurueckpruefen_je_platte(kopie, mit_md5, &vec![String::new(); kopie.ziele.len()], abbruch, melden)
 }
 
+/// Wie [`zurueckpruefen`]; zählt die zurückgelesenen Bytes zusätzlich in `gelesen` (Fortschritt beim Prüfen auf dem
+/// NAS, das bei einer 7-GB-Datei sonst minutenlang ohne Anzeige bliebe).
+pub fn zurueckpruefen_zaehlend(
+    kopie: &Kopie,
+    mit_md5: bool,
+    abbruch: &AtomicBool,
+    gelesen: &std::sync::atomic::AtomicU64,
+    melden: impl FnMut(usize, &str),
+) -> Ergebnis<Vec<Urteil>> {
+    je_platte(kopie, mit_md5, &vec![String::new(); kopie.ziele.len()], abbruch, Some(gelesen), melden)
+}
+
 /// Wie [`zurueckpruefen`], aber Ziele auf verschiedenen Platten gleichzeitig: `platte[i]` ist die Kennung der Platte
 /// von Ziel `i`. Ziele derselben Platte (gleiche Kennung) werden nacheinander gelesen, damit eine Festplatte nicht
 /// zwischen zwei Ordnern hin- und herspringt. Bei zwei Platten halbiert das die Zeit des Zurücklesens.
@@ -57,6 +69,17 @@ pub fn zurueckpruefen_je_platte(
     mit_md5: bool,
     platte: &[String],
     abbruch: &AtomicBool,
+    melden: impl FnMut(usize, &str),
+) -> Ergebnis<Vec<Urteil>> {
+    je_platte(kopie, mit_md5, platte, abbruch, None, melden)
+}
+
+fn je_platte(
+    kopie: &Kopie,
+    mit_md5: bool,
+    platte: &[String],
+    abbruch: &AtomicBool,
+    gelesen: Option<&std::sync::atomic::AtomicU64>,
     mut melden: impl FnMut(usize, &str),
 ) -> Ergebnis<Vec<Urteil>> {
     let mut gruppen: std::collections::BTreeMap<&str, Vec<usize>> = std::collections::BTreeMap::new();
@@ -72,7 +95,7 @@ pub fn zurueckpruefen_je_platte(
                 s.spawn(move || {
                     let mut aus = Vec::new();
                     for i in ziele {
-                        let r = ziel_pruefen(kopie, i, mit_md5, abbruch, |pfad| {
+                        let r = ziel_pruefen(kopie, i, mit_md5, abbruch, gelesen, |pfad| {
                             let _ = tx.send((i, pfad.to_owned()));
                         });
                         let halt = r.is_err();
@@ -101,6 +124,7 @@ fn ziel_pruefen(
     nummer: usize,
     mit_md5: bool,
     abbruch: &AtomicBool,
+    gelesen: Option<&std::sync::atomic::AtomicU64>,
     mut melden: impl FnMut(&str),
 ) -> Ergebnis<Urteil> {
     let ziel = &kopie.ziele[nummer];
@@ -124,7 +148,7 @@ fn ziel_pruefen(
             melden(&datei.pfad);
             continue;
         }
-        match ohne_cache::pruefsumme(&pfad, mit_md5) {
+        match ohne_cache::pruefsumme_zaehlend(&pfad, mit_md5, gelesen) {
             Err(e) => {
                 urteil.abweichungen.push(Abweichung::Unlesbar { pfad: datei.pfad.clone(), fehler: e.to_string() })
             }

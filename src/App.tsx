@@ -85,7 +85,7 @@ function Gerust() {
   useEffect(() => {
     const weg = listen("ingest://schliessen-gesperrt", () => {
       const s = scansRef.current;
-      const text = s.hochladenLaeuft && !s.einlesenLaeuft
+      const text = s.uploadAktiv && !s.einlesenLaeuft
         ? "Der Upload aufs NAS läuft. Auf der Seite Scans „Anhalten“, dann lässt sich die App schliessen; der Upload setzt beim nächsten Start an derselben Stelle fort."
         : "Es wird gerade kopiert und geprüft. Die App lässt sich danach schliessen; ein laufender Kopiervorgang wird nie unterbrochen.";
       message(text, { title: "Schliessen geht gerade nicht", kind: "info" }).catch(() => {});
@@ -148,17 +148,18 @@ function Gerust() {
               <Status ton="laeuft">Liest Scan ein · {scanTitel(scans.aktuell)}</Status>
             </button>
           )}
-          {scans.hochladenLaeuft && seite !== "scans" && (
+          {scans.uploadAktiv && seite !== "scans" && (
             <button className="kopf-lauf" onClick={() => setSeite("scans")}>
               <Status ton="laeuft">
-                {scans.hochFortgang?.phase === "pruefen"
-                  ? "Prüft auf dem NAS"
-                  : `Lädt hoch ${scans.hochFortgang?.gesamt ? zahl((scans.hochFortgang.bytes / scans.hochFortgang.gesamt) * 100, 0) : 0} %`}{" "}
-                · {scanTitel(scans.hochFortgang?.scan)}
+                {scans.hochFortgang
+                  ? `Lädt hoch ${scans.hochFortgang.gesamt ? zahl((scans.hochFortgang.bytes / scans.hochFortgang.gesamt) * 100, 0) : 0} % · ${scanTitel(scans.hochFortgang.scan)}`
+                  : scans.pruefFortgang
+                    ? `Prüft auf dem NAS ${scans.pruefFortgang.gesamt ? zahl((scans.pruefFortgang.bytes / scans.pruefFortgang.gesamt) * 100, 0) : 0} % · ${scanTitel(scans.pruefFortgang.scan)}`
+                    : "Upload läuft"}
               </Status>
             </button>
           )}
-          {!scans.hochladenLaeuft &&
+          {!scans.uploadAktiv &&
             seite !== "scans" &&
             scans.posten.some((p) => p.zustand === "wartet" || p.zustand === "unterbrochen") && (
               <button className="kopf-lauf" onClick={() => setSeite("scans")}>
@@ -205,7 +206,7 @@ function Gerust() {
         </div>
       </header>
       {/* Nie ein Update während einer Kopie, auch nicht während eines Scans oder Uploads. */}
-      <Aktualisierung update={update} pflicht={pflicht} laeuft={lauf.laeuft || scans.einlesenLaeuft || scans.hochladenLaeuft} />
+      <Aktualisierung update={update} pflicht={pflicht} laeuft={lauf.laeuft || scans.einlesenLaeuft || scans.uploadAktiv} />
       <div className="inhalt">
         {seite === "einlesen" && (
           <Einlesen pflicht={pflicht} zurEinrichtung={zurEinrichtung} zumProtokoll={() => setSeite("protokoll")} />

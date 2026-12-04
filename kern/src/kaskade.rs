@@ -268,13 +268,9 @@ pub struct Hochgeladen {
 }
 
 /// Der ganze fortsetzbare Upload einer geprüften Kopie (`quelle`, mit ASC MHL) nach `ziel` (z. B. NAS über ZeroTier),
-/// getestet in `tests/simulation_upload.rs`:
-///
-/// 1. übertragen ([`aus_kopie_fortsetzbar`]; Vorhandenes bleibt, halbe Dateien werden fortgesetzt),
-/// 2. die Quelle gegen die Prüfsummen der Kamera in ihrer Historie (beim Lesen gerechnet),
-/// 3. das Ziel ganz ohne Cache zurücklesen; was nicht stimmt, wird entfernt und beim nächsten Lauf neu übertragen,
-/// 4. ASC MHL: neue Generation im Ziel (`transfer`); die Quelle bleibt unverändert,
-/// 5. Freigabe aus beiden Kopien (`kennungen` = [Quelle, Ziel]).
+/// getestet in `tests/simulation_upload.rs`: [`uebertragen`], dann [`abschliessen`]. Die App lässt beide Schritte
+/// verschiedener Scans gleichzeitig laufen (Marlon 04.12.2026: der nächste Upload beginnt, während der vorige auf
+/// dem NAS geprüft wird); hier nacheinander.
 ///
 /// `Err` bei Abbruch oder Fehler vor dem Urteil: dann bleibt alles Geschriebene für das Fortsetzen stehen.
 #[allow(clippy::too_many_arguments)]
@@ -288,14 +284,54 @@ pub fn hochladen(
     abbruch: &AtomicBool,
     mut melden: impl FnMut(crate::ablauf::Meldung),
 ) -> Result<Hochgeladen, String> {
+    let k = uebertragen(quelle, ziel, kennungen, abbruch, &mut melden)?;
+    abschliessen(quelle, ziel, &k, kennungen, mindest_kopien, werkzeug, version, abbruch, None, melden)
+}
+
+/// Schritt 1 des Uploads: übertragen ([`aus_kopie_fortsetzbar`]; Vorhandenes bleibt, halbe Dateien werden fortgesetzt)
+/// und dabei die Quelle ganz lesen: ihre Prüfsummen, gegen die Historie der Kamera geprüft, stehen in der Kaskade.
+pub fn uebertragen(
+    quelle: &Path,
+    ziel: &Path,
+    kennungen: &[crate::geraet::Kennung; 2],
+    abbruch: &AtomicBool,
+    mut melden: impl FnMut(crate::ablauf::Meldung),
+) -> Result<Kaskade, String> {
     if kennungen[0].sicher && kennungen[1].sicher && kennungen[0].wert == kennungen[1].wert {
         return Err("Das Ziel liegt auf derselben Platte wie die Quelle; das wäre keine unabhängige Kopie.".into());
     }
-    let k = aus_kopie_fortsetzbar(quelle, ziel, abbruch, |m| melden(crate::ablauf::Meldung::Kopieren(m)))?;
+    aus_kopie_fortsetzbar(quelle, ziel, abbruch, |m| melden(crate::ablauf::Meldung::Kopieren(m)))
+}
+
+/// Schritt 2 des Uploads, beliebig oft wiederholbar mit derselben Kaskade (z. B. nach einem Netzfehler beim Prüfen):
+/// 1. das Ziel ganz ohne Cache zurücklesen und mit den Prüfsummen der Quelle vergleichen; was nicht stimmt, wird
+///    entfernt und beim nächsten [`uebertragen`] neu übertragen,
+/// 2. ASC MHL: neue Generation im Ziel (`transfer`); die Quelle bleibt unverändert,
+/// 3. Freigabe aus beiden Kopien (`kennungen` = [Quelle, Ziel]).
+///
+/// `gelesen` zählt die zurückgelesenen Bytes (Fortschritt).
+#[allow(clippy::too_many_arguments)]
+pub fn abschliessen(
+    quelle: &Path,
+    ziel: &Path,
+    k: &Kaskade,
+    kennungen: &[crate::geraet::Kennung; 2],
+    mindest_kopien: usize,
+    werkzeug: &str,
+    version: &str,
+    abbruch: &AtomicBool,
+    gelesen: Option<&std::sync::atomic::AtomicU64>,
+    mut melden: impl FnMut(crate::ablauf::Meldung),
+) -> Result<Hochgeladen, String> {
+    if k.kopie.ziele.len() != 1 || k.kopie.ziele[0].ordner != ziel {
+        return Err("Die Übertragung gehört zu einem anderen Ziel.".into());
+    }
     let pfad = ziel.display().to_string();
-    let mut urteil = crate::pruefen::zurueckpruefen(&k.kopie, true, abbruch, |i, _| {
-        melden(crate::ablauf::Meldung::Pruefen { ziel: i + 1, pfad: &pfad })
-    })
+    let mut melde = |i: usize| melden(crate::ablauf::Meldung::Pruefen { ziel: i + 1, pfad: &pfad });
+    let mut urteil = match gelesen {
+        Some(g) => crate::pruefen::zurueckpruefen_zaehlend(&k.kopie, true, abbruch, g, |i, _| melde(i)),
+        None => crate::pruefen::zurueckpruefen(&k.kopie, true, abbruch, |i, _| melde(i)),
+    }
     .map_err(|e| e.to_string())?;
     let mut neu = urteil.pop().ok_or("kein Urteil für das Ziel")?;
     let entfernt = if neu.gut() { Vec::new() } else { falsche_entfernen(ziel, &neu.abweichungen) };
@@ -315,7 +351,7 @@ pub fn hochladen(
     let angaben = crate::mhl::Angaben {
         werkzeug: werkzeug.into(),
         version: version.into(),
-        zeit: k.kopie.beginn,
+        zeit: chrono::Utc::now(),
         nur_pruefen: false,
     };
     // Nur das Ziel bekommt eine Generation (`transfer`); sie macht den Upload „fertig“ ([`upload_stand`]). Die Quelle
@@ -338,7 +374,7 @@ pub fn hochladen(
             entfernt.join(", ")
         ));
     }
-    Ok(Hochgeladen { kopie: k.kopie, urteile, freigabe, entfernt })
+    Ok(Hochgeladen { kopie: k.kopie.clone(), urteile, freigabe, entfernt })
 }
 
 #[cfg(test)]

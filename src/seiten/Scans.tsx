@@ -297,7 +297,7 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
         )}
       </section>
 
-      {s.posten.some((p) => p.zustand !== "fertig") || s.hochladenLaeuft ? <UploadBlock /> : null}
+      {s.posten.some((p) => p.zustand !== "fertig") || s.uploadAktiv ? <UploadBlock /> : null}
 
       <section className="block" aria-labelledby="t-scan-ziele">
         <div className="block-kopf">
@@ -693,16 +693,23 @@ function PostenStand({ p }: { p: UploadPosten }) {
   const s = useScans();
   const [, setTakt] = useState(0);
   useEffect(() => {
-    if (p.zustand !== "unterbrochen") return;
+    if (p.zustand !== "unterbrochen" && p.zustand !== "zuPruefen") return;
     const t = setInterval(() => setTakt((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, [p.zustand]);
-  if (p.zustand === "laeuft") {
-    const f = s.hochFortgang?.scan === p.scan ? s.hochFortgang : null;
-    return (
-      <Status ton="laeuft">
-        {f?.phase === "pruefen" ? "Liest vom NAS zurück" : `Lädt hoch${f && f.gesamt ? ` · ${zahl((f.bytes / f.gesamt) * 100, 0)} %` : ""}`}
+  const prozent = (f: Fortgang | null) => (f && f.gesamt ? ` · ${zahl((f.bytes / f.gesamt) * 100, 0)} %` : "");
+  if (p.zustand === "laeuft")
+    return <Status ton="laeuft">Lädt hoch{prozent(s.hochFortgang?.scan === p.scan ? s.hochFortgang : null)}</Status>;
+  if (p.zustand === "pruefen")
+    return <Status ton="laeuft">Prüft auf dem NAS{prozent(s.pruefFortgang?.scan === p.scan ? s.pruefFortgang : null)}</Status>;
+  if (p.zustand === "zuPruefen") {
+    const rest = p.naechster ? Math.max(0, Math.round((p.naechster - Date.now()) / 1000)) : 0;
+    return rest > 0 ? (
+      <Status ton="warn" title={p.fehler}>
+        Prüfung unterbrochen · nächster Versuch in {rest} s
       </Status>
+    ) : (
+      <Status ton="leise">Hochgeladen · Prüfung als Nächstes</Status>
     );
   }
   if (p.zustand === "wartet")
@@ -808,7 +815,45 @@ function NasZeile() {
   );
 }
 
-/** Laufender Upload mit Fortschritt, darunter die Warteschlange. */
+/** Fortschritt eines Schritts (Hochladen oder Prüfen auf dem NAS) mit Balken, Tempo und Rest. */
+function FortgangAnzeige({ f, titel, hinweis }: { f: Fortgang; titel: string; hinweis: string }) {
+  const anteil = f.gesamt > 0 ? Math.min(1, f.bytes / f.gesamt) : 0;
+  const sek = Math.max(1, (Date.now() - f.beginn) / 1000);
+  const tempo = f.bytes / sek;
+  return (
+    <div className="gesamt" role="status">
+      <strong>
+        {titel} · <span className="zahl">{f.scan}</span>
+      </strong>
+      <div className="balken" role="progressbar" aria-valuenow={Math.round(anteil * 100)} aria-valuemin={0} aria-valuemax={100}>
+        <div style={{ transform: `scaleX(${anteil.toFixed(4)})` }} />
+      </div>
+      <dl className="werte">
+        <div>
+          <dt>Fortschritt</dt>
+          <dd className="zahl">{zahl(anteil * 100)} %</dd>
+        </div>
+        <div>
+          <dt>{f.phase === "pruefen" ? "Zurückgelesen" : "Gelesen"}</dt>
+          <dd className="zahl">
+            {bytesText(f.bytes)} von {bytesText(f.gesamt)}
+          </dd>
+        </div>
+        <div>
+          <dt>Tempo</dt>
+          <dd className="zahl">{bytesText(tempo)}/s</dd>
+        </div>
+        <div>
+          <dt>Rest</dt>
+          <dd className="zahl">{tempo > 0 ? dauerText((f.gesamt - f.bytes) / tempo) : "–"}</dd>
+        </div>
+      </dl>
+      <span className="leise">{hinweis}</span>
+    </div>
+  );
+}
+
+/** Laufender Upload mit Fortschritt (Hochladen und Prüfen gleichzeitig), darunter die Warteschlange. */
 export function UploadBlock() {
   const s = useScans();
   const [, setTakt] = useState(0);
@@ -818,9 +863,6 @@ export function UploadBlock() {
   }, []);
   const offen = s.posten.filter((p) => p.zustand !== "fertig");
   const f = s.hochFortgang;
-  const anteil = f && f.gesamt > 0 ? Math.min(1, f.bytes / f.gesamt) : 0;
-  const sek = f ? Math.max(1, (Date.now() - f.beginn) / 1000) : 1;
-  const tempo = f ? f.bytes / sek : 0;
   const angehalten = s.posten.some((p) => p.zustand === "angehalten" || p.zustand === "unterbrochen");
   return (
     <section className="block" aria-labelledby="t-upload">
@@ -835,7 +877,7 @@ export function UploadBlock() {
             {s.nasErreichbar ? `NAS verbunden · ${s.nas.name}` : "NAS nicht verbunden · verbindet sich selbst"}
           </Status>
         )}
-        {s.hochladenLaeuft ? (
+        {s.uploadAktiv ? (
           <button className="knopf knopf-klein" onClick={s.hochladenAnhalten}>
             <Pause size={14} strokeWidth={2} aria-hidden /> Anhalten
           </button>
@@ -853,46 +895,20 @@ export function UploadBlock() {
         )}
       </div>
       {f && (
-        <div className="gesamt" role="status">
-          <strong>
-            {f.phase === "kopieren" ? "Lädt hoch" : "Liest vom NAS zurück (Prüfung gegen die Kamera)"} · <span className="zahl">{f.scan}</span>
-          </strong>
-          {f.phase === "kopieren" ? (
-            <>
-              <div className="balken" role="progressbar" aria-valuenow={Math.round(anteil * 100)} aria-valuemin={0} aria-valuemax={100}>
-                <div style={{ transform: `scaleX(${anteil.toFixed(4)})` }} />
-              </div>
-              <dl className="werte">
-                <div>
-                  <dt>Fortschritt</dt>
-                  <dd className="zahl">{zahl(anteil * 100)} %</dd>
-                </div>
-                <div>
-                  <dt>Gelesen</dt>
-                  <dd className="zahl">
-                    {bytesText(f.bytes)} von {bytesText(f.gesamt)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Tempo</dt>
-                  <dd className="zahl">{bytesText(tempo)}/s</dd>
-                </div>
-                <div>
-                  <dt>Rest</dt>
-                  <dd className="zahl">{tempo > 0 ? dauerText((f.gesamt - f.bytes) / tempo) : "–"}</dd>
-                </div>
-              </dl>
-              <span className="leise">
-                Bricht die Verbindung ab, setzt der Upload später an derselben Stelle fort. Schon Übertragenes wird nur gelesen, nicht nochmals
-                gesendet.
-              </span>
-            </>
-          ) : (
-            <span className="leise">Seit {dauerText(sek)} · danach legt der Ingest die Merkdatei für die Ada an.</span>
-          )}
-        </div>
+        <FortgangAnzeige
+          f={f}
+          titel="Lädt hoch"
+          hinweis="Bricht die Verbindung ab, setzt der Upload später an derselben Stelle fort. Schon Übertragenes wird nur gelesen, nicht nochmals gesendet."
+        />
       )}
-      {offen.length === 0 && !f ? (
+      {s.pruefFortgang && (
+        <FortgangAnzeige
+          f={s.pruefFortgang}
+          titel="Prüft auf dem NAS (liest zurück, vergleicht mit der Kamera)"
+          hinweis="Danach Bericht und Merkdatei für die Ada. Währenddessen lädt schon der nächste Scan hoch."
+        />
+      )}
+      {offen.length === 0 && !f && !s.pruefFortgang ? (
         <p className="leer-zeile">Kein Upload offen.</p>
       ) : (
         <table className="tabelle">

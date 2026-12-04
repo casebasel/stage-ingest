@@ -12,7 +12,8 @@ import {
   nasSuchen,
   nasVerbinden,
   scanEinlesen,
-  scanHochladen,
+  scanPruefen,
+  scanUebertragen,
   scanHochladenAbbrechen,
   scanziele,
   zieleStand,
@@ -41,7 +42,8 @@ export type UploadPosten = {
   scan: string;
   stufe: Stufe;
   mindestKopien: number;
-  zustand: "wartet" | "laeuft" | "fertig" | "unterbrochen" | "angehalten" | "fehler";
+  /** `laeuft` = wird übertragen, `zuPruefen` = übertragen, wartet aufs Prüfen, `pruefen` = wird auf dem NAS geprüft. */
+  zustand: "wartet" | "laeuft" | "zuPruefen" | "pruefen" | "fertig" | "unterbrochen" | "angehalten" | "fehler";
   ergebnis?: UploadErgebnis;
   fehler?: string;
   /** Unterbrochen (Netz weg): nächster Versuch ab dieser Zeit (ms). */
@@ -235,9 +237,12 @@ function useScansHalten() {
   }
 
   // ---- Upload ------------------------------------------------------------------------------------------------
+  // Zwei Plätze (Marlon 04.12.2026): Einer überträgt, einer prüft auf dem NAS. Ist ein Scan übertragen, wird er geprüft,
+  // während der nächste schon hochlädt. Fällt die Prüfung durch, kommt nur dieser Scan zurück in die Liste.
   const [posten, setPosten] = useState<UploadPosten[]>(() =>
     gemerkt<UploadPosten[]>("scanUploads", [])
-      // Nach einem Neustart: Offenes geht weiter, nur Erledigtes fällt weg.
+      // Nach einem Neustart: Offenes geht weiter (die gemerkte Übertragung ist weg: nochmals übertragen, das schreibt
+      // nichts neu), nur Erledigtes fällt weg.
       .filter((p) => p.zustand !== "fertig")
       .map((p) => ({ ...p, zustand: p.zustand === "angehalten" ? "angehalten" : "wartet", ergebnis: undefined })),
   );
@@ -252,24 +257,26 @@ function useScansHalten() {
     [posten],
   );
   const [hochFortgang, setHochFortgang] = useState<Fortgang | null>(null);
+  const [pruefFortgang, setPruefFortgang] = useState<Fortgang | null>(null);
   const [hochladenLaeuft, setHochladenLaeuft] = useState(false);
+  const [pruefenLaeuft, setPruefenLaeuft] = useState(false);
   const laeuftRef = useRef(false);
+  const pruefLaeuftRef = useRef(false);
   const angehaltenRef = useRef(false);
 
   useEffect(() => {
-    const weg = aufHochladen((f) =>
-      setHochFortgang((alt) => {
-        const neu = !alt || alt.scan !== f.scan || alt.phase !== f.phase;
-        return {
-          scan: f.scan,
-          phase: f.phase,
-          bytes: f.bytes,
-          gesamt: f.gesamt,
-          beginn: neu ? Date.now() : alt!.beginn,
-          datei: f.datei ?? alt?.datei ?? null,
-        };
-      }),
-    );
+    const neu = (alt: Fortgang | null, f: { scan: string; phase: "kopieren" | "pruefen"; bytes: number; gesamt: number; datei: string | null }) => ({
+      scan: f.scan,
+      phase: f.phase,
+      bytes: f.bytes,
+      gesamt: f.gesamt,
+      beginn: !alt || alt.scan !== f.scan ? Date.now() : alt.beginn,
+      datei: f.datei ?? (alt?.scan === f.scan ? alt.datei : null),
+    });
+    const weg = aufHochladen((f) => {
+      if (f.phase === "pruefen") setPruefFortgang((alt) => (pruefLaeuftRef.current ? neu(alt, f) : alt));
+      else setHochFortgang((alt) => (laeuftRef.current ? neu(alt, f) : alt));
+    });
     return () => {
       weg.then((f) => f());
     };
@@ -289,7 +296,7 @@ function useScansHalten() {
       const da = alt.find((x) => x.quelle === quelle);
       const neu = da
         ? alt.map((x) =>
-            x.quelle === quelle && x.zustand !== "laeuft"
+            x.quelle === quelle && !["laeuft", "zuPruefen", "pruefen"].includes(x.zustand)
               ? { ...x, zustand: "wartet" as const, stufe: hoeher(stufe, x.stufe), fehler: undefined, naechster: undefined }
               : x,
           )
@@ -300,45 +307,45 @@ function useScansHalten() {
     setTimeout(weiter, 0);
   }
 
+  /** NAS bereit? Sonst selbst verbinden, höchstens alle 2 min. */
+  async function nasBereit(): Promise<boolean> {
+    if (!nasRef.current) return false;
+    if (erreichbarRef.current) return true;
+    if (Date.now() - letzterVersuch.current < 120_000) return false;
+    return verbinden();
+  }
+
+  /** Meldung des Kerns → Netz weg? Dann beim nächsten Versuch zuerst neu verbinden. */
+  const netzWeg = (text: string) =>
+    /nicht erreichbar|No such file|Input\/output|Eingabe-\/Ausgabe|os error (5|6|53|64|67)\b/.test(text);
+  const dauerhaft = (text: string) => /existiert schon|keine geprüfte Kopie|Drehstruktur|Zusammenfassung|derselben Platte/.test(text);
+
+  /** Platz „Übertragen“: nimmt den nächsten wartenden Scan. */
   async function weiter() {
-    if (laeuftRef.current || !nasRef.current) return;
+    if (laeuftRef.current) return;
     const jetzt = Date.now();
     const p = postenRef.current.find(
       (x) => x.zustand === "wartet" || (x.zustand === "unterbrochen" && (x.naechster ?? 0) <= jetzt),
     );
     if (!p) return;
-    // NAS nicht verbunden: selbst verbinden (höchstens alle 2 min), sonst warten.
-    if (!erreichbarRef.current) {
-      if (Date.now() - letzterVersuch.current < 120_000) return;
-      laeuftRef.current = true;
-      const ok = await verbinden();
-      laeuftRef.current = false;
-      if (!ok) return;
-    }
     laeuftRef.current = true;
+    if (!(await nasBereit())) {
+      laeuftRef.current = false;
+      return;
+    }
     angehaltenRef.current = false;
     setHochladenLaeuft(true);
     postenSetzen(p.quelle, { zustand: "laeuft", fehler: undefined, naechster: undefined });
     try {
-      const r = await scanHochladen(p.quelle, nasRef.current!.pfad, p.stufe, p.mindestKopien);
-      if (r.fertig) postenSetzen(p.quelle, { zustand: "fertig", ergebnis: r });
-      else if (r.entfernt.length)
-        // Falsch angekommene Dateien sind entfernt: gleich nochmals, nur sie werden neu übertragen.
-        postenSetzen(p.quelle, {
-          zustand: "unterbrochen",
-          ergebnis: r,
-          fehler: `${r.entfernt.length} Datei(en) kamen falsch an und werden neu übertragen`,
-          naechster: Date.now(),
-        });
-      else postenSetzen(p.quelle, { zustand: "fehler", ergebnis: r, fehler: r.freigabe?.grund ?? "Prüfung fehlgeschlagen" });
+      await scanUebertragen(p.quelle, nasRef.current!.pfad);
+      postenSetzen(p.quelle, { zustand: "zuPruefen" });
+      setTimeout(pruefenWeiter, 0);
     } catch (err) {
       const text = String(err);
       if (angehaltenRef.current) postenSetzen(p.quelle, { zustand: "angehalten", fehler: undefined });
-      else if (/existiert schon|keine geprüfte Kopie|Drehstruktur|Zusammenfassung|derselben Platte/.test(text))
-        postenSetzen(p.quelle, { zustand: "fehler", fehler: text });
+      else if (dauerhaft(text)) postenSetzen(p.quelle, { zustand: "fehler", fehler: text });
       else {
-        // Netz weg: beim nächsten Versuch zuerst neu verbinden.
-        if (/nicht erreichbar|No such file|Input\/output|Eingabe-\/Ausgabe|os error (5|6|53|64|67)\b/.test(text)) setNasErreichbar(false);
+        if (netzWeg(text)) setNasErreichbar(false);
         postenSetzen(p.quelle, { zustand: "unterbrochen", fehler: text, naechster: Date.now() + WIEDER_MS });
       }
     }
@@ -348,23 +355,77 @@ function useScansHalten() {
     setTimeout(weiter, 500);
   }
 
+  /** Platz „Prüfen“: liest den nächsten übertragenen Scan vom NAS zurück, schreibt Bericht und Merkdatei. */
+  async function pruefenWeiter() {
+    if (pruefLaeuftRef.current) return;
+    const jetzt = Date.now();
+    const p = postenRef.current.find((x) => x.zustand === "zuPruefen" && (x.naechster ?? 0) <= jetzt);
+    if (!p) return;
+    pruefLaeuftRef.current = true;
+    if (!(await nasBereit())) {
+      pruefLaeuftRef.current = false;
+      return;
+    }
+    setPruefenLaeuft(true);
+    postenSetzen(p.quelle, { zustand: "pruefen", fehler: undefined, naechster: undefined });
+    try {
+      const r = await scanPruefen(p.quelle, nasRef.current!.pfad, p.stufe, p.mindestKopien);
+      if (r.fertig) postenSetzen(p.quelle, { zustand: "fertig", ergebnis: r });
+      else if (r.entfernt.length)
+        // Falsch angekommene Dateien sind entfernt: nochmals übertragen, nur sie werden neu geschrieben.
+        postenSetzen(p.quelle, {
+          zustand: "wartet",
+          ergebnis: r,
+          fehler: `${r.entfernt.length} Datei(en) kamen falsch an und werden neu übertragen`,
+        });
+      else postenSetzen(p.quelle, { zustand: "fehler", ergebnis: r, fehler: r.freigabe?.grund ?? "Prüfung fehlgeschlagen" });
+    } catch (err) {
+      const text = String(err);
+      if (text.includes("Noch nicht übertragen")) postenSetzen(p.quelle, { zustand: "wartet" });
+      else if (angehaltenRef.current) postenSetzen(p.quelle, { zustand: "angehalten", fehler: undefined });
+      else if (dauerhaft(text)) postenSetzen(p.quelle, { zustand: "fehler", fehler: text });
+      else {
+        // Netz weg: nur das Prüfen wird wiederholt, die Übertragung bleibt gemerkt.
+        if (netzWeg(text)) setNasErreichbar(false);
+        postenSetzen(p.quelle, { zustand: "zuPruefen", fehler: text, naechster: Date.now() + WIEDER_MS });
+      }
+    }
+    pruefLaeuftRef.current = false;
+    setPruefenLaeuft(false);
+    setPruefFortgang(null);
+    setTimeout(pruefenWeiter, 500);
+    setTimeout(weiter, 500);
+  }
+
   // Wiederholen nach Netzfehlern und weitermachen, sobald das NAS wieder da ist (auch nach einem Neustart).
   useEffect(() => {
-    const t = setInterval(weiter, 15_000);
-    const start = setTimeout(weiter, 10_000);
+    const beide = () => {
+      weiter();
+      pruefenWeiter();
+    };
+    const t = setInterval(beide, 15_000);
+    const start = setTimeout(beide, 10_000);
     return () => {
       clearInterval(t);
       clearTimeout(start);
     };
   }, []);
   useEffect(() => {
-    if (nasErreichbar) setTimeout(weiter, 0);
+    if (nasErreichbar)
+      setTimeout(() => {
+        weiter();
+        pruefenWeiter();
+      }, 0);
   }, [nasErreichbar]);
 
   async function hochladenAnhalten() {
     angehaltenRef.current = true;
     // Wartende bleiben stehen, bis jemand fortsetzt.
-    setPosten((alt) => alt.map((x) => (x.zustand === "wartet" || x.zustand === "unterbrochen" ? { ...x, zustand: "angehalten" as const } : x)));
+    setPosten((alt) =>
+      alt.map((x) =>
+        ["wartet", "unterbrochen", "zuPruefen"].includes(x.zustand) ? { ...x, zustand: "angehalten" as const } : x,
+      ),
+    );
     await scanHochladenAbbrechen().catch(() => {});
   }
   function hochladenFortsetzen() {
@@ -390,7 +451,7 @@ function useScansHalten() {
     nasWaehlen,
     nasVerbinden: () => {
       letzterVersuch.current = 0;
-      return verbinden().then((ok) => (ok && setTimeout(weiter, 0), ok));
+      return verbinden().then((ok) => (ok && setTimeout(() => (weiter(), pruefenWeiter()), 0), ok));
     },
     lokaleBasen,
     basenNeuLaden: () => setBasenZaehler((n) => n + 1),
@@ -403,7 +464,11 @@ function useScansHalten() {
     zeilenLeeren: () => setZeilen([]),
     posten,
     hochFortgang,
+    pruefFortgang,
     hochladenLaeuft,
+    pruefenLaeuft,
+    /** Übertragen oder Prüfen läuft (Kopf, Update und Schliessen gesperrt). */
+    uploadAktiv: hochladenLaeuft || pruefenLaeuft,
     hochladen,
     hochladenAnhalten,
     hochladenFortsetzen,

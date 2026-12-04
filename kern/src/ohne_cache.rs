@@ -143,8 +143,22 @@ pub fn sicher_schreiben(pfad: &Path, inhalt: &[u8]) -> io::Result<()> {
 
 /// Liest eine Datei vollständig ohne Cache und gibt Prüfsumme und Länge zurück.
 pub(crate) fn pruefsumme(pfad: &Path, mit_md5: bool) -> io::Result<(Pruefsumme, u64)> {
+    pruefsumme_zaehlend(pfad, mit_md5, None)
+}
+
+/// Wie [`pruefsumme`]; zählt die gelesenen Bytes zusätzlich in `gelesen` (Fortschritt für die Anzeige).
+pub(crate) fn pruefsumme_zaehlend(
+    pfad: &Path,
+    mit_md5: bool,
+    gelesen: Option<&std::sync::atomic::AtomicU64>,
+) -> io::Result<(Pruefsumme, u64)> {
     let mut rechner = Rechner::neu(mit_md5);
-    let laenge = lesen(pfad, |block| rechner.dazu(block))?;
+    let laenge = lesen(pfad, |block| {
+        rechner.dazu(block);
+        if let Some(g) = gelesen {
+            g.fetch_add(block.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    })?;
     Ok((rechner.fertig(), laenge))
 }
 

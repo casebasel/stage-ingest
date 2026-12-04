@@ -3340,6 +3340,7 @@ pub fn run() {
                 // Auch ein Upload: Er liesse sich zwar fortsetzen, aber nie still abbrechen.
                 if fenster.state::<Laufend>().aktiv.load(Ordering::SeqCst)
                     || fenster.state::<scan::Scans>().hochladen.load(Ordering::SeqCst)
+                    || fenster.state::<scan::Scans>().pruefen.load(Ordering::SeqCst)
                 {
                     api.prevent_close();
                     let _ = fenster.emit("ingest://schliessen-gesperrt", ());
@@ -3350,7 +3351,8 @@ pub fn run() {
             scan::scans_auf_kamera,
             scan::scanziele,
             scan::scan_einlesen,
-            scan::scan_hochladen,
+            scan::scan_uebertragen,
+            scan::scan_pruefen,
             scan::scan_hochladen_abbrechen,
             scan::scan_hochladen_laeuft,
             scan::scan_bestellen,

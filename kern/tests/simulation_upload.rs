@@ -7,7 +7,8 @@
 //! - halbe Datei auf dem NAS verkürzt, mit gekipptem Byte oder mit Müll am Ende (Verbindung riss mitten im Schreiben),
 //! - gekipptes Byte in einer fertig übertragenen Datei auf dem NAS (stille Beschädigung),
 //! - SSD-Kopie nach dem Einlesen verändert (dann darf nie freigegeben werden),
-//! - SSD-Kopie zwischen zwei Läufen nachgeprüft (neue Generation in ihrer Historie).
+//! - SSD-Kopie zwischen zwei Läufen nachgeprüft (neue Generation in ihrer Historie),
+//! - Übertragen und Prüfen getrennt wie in der App, mit Beschädigung dazwischen und abgebrochener Prüfung.
 //!
 //! Geprüft gegen die Wahrheit:
 //! 1. Freigabe (2 Kopien) genau dann, wenn SSD und NAS Byte für Byte dem Scan der Kamera gleichen.
@@ -21,12 +22,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ingest_kern::ablauf::{sichern, Ablauf, Meldung};
 use ingest_kern::geraet::{Art, Kennung};
-use ingest_kern::kaskade::{hochladen, upload_stand, UploadStand};
+use ingest_kern::kaskade::{abschliessen, hochladen, uebertragen, upload_stand, UploadStand};
 
 struct Zufall(u64);
 
@@ -266,13 +267,62 @@ fn simulieren(nr: u64) -> Vec<String> {
             None
         };
         let a2 = Arc::clone(&abbruch);
-        let r = hochladen(&ssd, &nas, &kennungen, 2, "Stage Ingest", "sim", &abbruch, move |m| {
+        let melder = move |m: Meldung| {
             if let (Meldung::Kopieren(ingest_kern::kopie::Meldung::Bytes { gelesen }), Some(g)) = (&m, grenze) {
                 if *gelesen >= g {
                     a2.store(true, Ordering::SeqCst);
                 }
             }
-        });
+        };
+        // Wie in der App: Übertragen und Prüfen getrennt (der nächste Scan lädt, während dieser geprüft wird), mit
+        // Beschädigung dazwischen und einer abgebrochenen Prüfung, die mit derselben Übertragung wiederholt wird.
+        let r = if !z.ja(50) {
+            hochladen(&ssd, &nas, &kennungen, 2, "Stage Ingest", "sim", &abbruch, melder)
+        } else {
+            match uebertragen(&ssd, &nas, &kennungen, &abbruch, melder) {
+                Err(e) => Err(e),
+                Ok(k) => {
+                    if stoeren && z.ja(30) {
+                        let fertige: Vec<String> =
+                            inhalt(&nas).into_iter().filter(|(_, d)| !d.is_empty()).map(|(p, _)| p).collect();
+                        if !fertige.is_empty() {
+                            let p = nas.join(&fertige[z.bis(0, fertige.len() as u64 - 1) as usize]);
+                            let mut d = fs::read(&p).unwrap();
+                            let i = z.bis(0, d.len() as u64 - 1) as usize;
+                            d[i] ^= 0x04;
+                            fs::write(&p, d).unwrap();
+                        }
+                    }
+                    if stoeren && z.ja(30) {
+                        let ab = AtomicBool::new(true);
+                        if abschliessen(&ssd, &nas, &k, &kennungen, 2, "Stage Ingest", "sim", &ab, None, |_| {}).is_ok()
+                        {
+                            f!("Abgebrochene Prüfung gilt als erledigt", String::new());
+                        }
+                        if upload_stand(&ssd, &nas) == UploadStand::Fertig {
+                            f!("Nach abgebrochener Prüfung gilt der Upload als fertig", String::new());
+                        }
+                    }
+                    let g = AtomicU64::new(0);
+                    let r = abschliessen(
+                        &ssd,
+                        &nas,
+                        &k,
+                        &kennungen,
+                        2,
+                        "Stage Ingest",
+                        "sim",
+                        &AtomicBool::new(false),
+                        Some(&g),
+                        |_| {},
+                    );
+                    if r.is_ok() && g.load(Ordering::SeqCst) == 0 && !wahrheit.values().all(|d| d.is_empty()) {
+                        f!("Fortschritt beim Prüfen zählt keine Bytes", String::new());
+                    }
+                    r
+                }
+            }
+        };
         match r {
             Err(e) => {
                 if grenze.is_none() && !abbruch.load(Ordering::SeqCst) {

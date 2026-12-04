@@ -460,8 +460,13 @@ export const scansAufKamera = (wurzel: string, basen: string[]) => invoke<ScanAu
 export const scanziele = (scan: string, basis: string[], dreh: Dreh) => invoke<string[]>("scanziele", { scan, basis, dreh });
 export const scanEinlesen = (auftrag: KartenAuftragDaten, stufe: Stufe) =>
   invoke<ScanEinlesenErgebnis>("scan_einlesen", { auftrag, stufe });
-export const scanHochladen = (quelle: string, nasBasis: string, stufe: Stufe, mindestKopien: number) =>
-  invoke<UploadErgebnis>("scan_hochladen", { quelle, nasBasis, stufe, mindestKopien });
+/** Upload in zwei Schritten (Marlon 04.12.2026): übertragen, dann auf dem NAS prüfen; während ein Scan geprüft wird,
+ *  überträgt schon der nächste. */
+export type UebertragenErgebnis = { scan: string; ziel: string; vorher: UploadStand; schonFertig: boolean };
+export const scanUebertragen = (quelle: string, nasBasis: string) =>
+  invoke<UebertragenErgebnis>("scan_uebertragen", { quelle, nasBasis });
+export const scanPruefen = (quelle: string, nasBasis: string, stufe: Stufe, mindestKopien: number) =>
+  invoke<UploadErgebnis>("scan_pruefen", { quelle, nasBasis, stufe, mindestKopien });
 export const scanHochladenAbbrechen = () => invoke<void>("scan_hochladen_abbrechen");
 export const scanBestellen = (nasScan: string, stufe: Stufe) => invoke<ScanAuftrag>("scan_bestellen", { nasScan, stufe });
 export const scansListe = (basen: string[], nas: string | null) => invoke<ScanEintrag[]>("scans_liste", { basen, nas });
