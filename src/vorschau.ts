@@ -112,7 +112,10 @@ async function kopierenNachspielen(ziele: string[]) {
 }
 
 let karteSteckt = true;
+const PORTALCAM = "/Volumes/PortalCam";
+const portalcam = params.get("portalcam") !== null;
 const laufwerke = () => [
+  ...(portalcam ? [{ pfad: PORTALCAM, name: "PortalCam", gesamt: 474_800_000_000, frei: 456_000_000_000, netz: false, karte: { kamera: "PortalCam", clips: 3, bytes: 17_864_000_000 } }] : []),
   ...(karteSteckt
     ? [{ pfad: KARTE, name: "A001R132", gesamt: 256_000_000_000, frei: 228_600_000_000, netz: false, karte: { kamera: "ARRI", clips: 14, bytes: 27_400_000_000 } }]
     : []),
@@ -122,7 +125,102 @@ const laufwerke = () => [
 
 const projekt = { id: "projekt-happy_end", name: "Happy End", kurzname: "HAPPY_END", aktiv: true, fps: 25, codec: "ProRes 422 HQ", aufloesungPx: "3840x2160", art: "werbung", firma: "Beispiel Film AG", regie: "", dop: "" };
 
+// Scans der PortalCam (?portalcam=1): drei Scans, einer schon auf der SSD; Upload und Ada in verschiedenen Zuständen.
+const pruefung = (ampel: "gruen" | "gelb" | "rot", befunde: { stufe: "gruen" | "gelb" | "rot"; text: string }[] = []) => ({
+  ampel,
+  befunde,
+  kennzahlen: { beginn: "2026-10-16 13:40:20", scanDauerS: 385, trajektorieS: 369.9, posen: 3700, groessteLueckeS: 0.1, streckeM: 142.2, punkteVorschau: 426672, modell: "PortalCam", software: "V3.2.5", xbinBytes: 3151228928 },
+});
+const zf = (scan: string, kopien: number, freigegeben: boolean, ampel: "gruen" | "gelb" | "rot" = "gruen") => ({
+  format: 1, scan, beginn: "2026-12-04T09:40:00Z", version: "0.1.83", freigegeben, unabhaengigeKopien: kopien, mindestKopien: 2,
+  grund: freigegeben ? "2 unabhängige Kopien geprüft" : "nur 1 von 2 Kopien",
+  pruefung: pruefung(ampel, ampel === "gelb" ? [{ stufe: "gelb", text: "Lücke von 2,1 s in der Trajektorie (nach 212 s)" }] : []),
+  kopien: [{ ablage: "SAMSUNG T7 · A1B2", art: "platte", geraet: "platte:disk4", sicher: true, geprueftAm: "2026-12-04T09:41:00Z" }],
+});
+const SCANS = [
+  { ordner: "predigerhof_strasse_2026-10-16-111810", titel: "predigerhof_strasse", datum: "2026-10-16", zeit: "11:18:10", bytes: 7_713_009_664 + 41_000_000, dateien: 12 },
+  { ordner: "predigerhof_kreuzung_2026-10-16-114325", titel: "predigerhof_kreuzung", datum: "2026-10-16", zeit: "11:43:25", bytes: 7_000_199_168 + 90_000_000, dateien: 16 },
+  { ordner: "Restaurant_2026-12-03-134020", titel: "Restaurant", datum: "2026-12-03", zeit: "13:40:20", bytes: 3_151_228_928 + 44_900_000, dateien: 12 },
+];
+const ssd = (o: string, dreh = "2026-10-16_PREDIGERHOF") => `${ZIELE[0]}/HAPPY_END/${dreh}/11_SCAN/${o}`;
+
 const antworten: Record<string, (a: Record<string, unknown>) => unknown> = {
+  scans_auf_kamera: () =>
+    SCANS.map((x, i) => ({
+      ...x,
+      pfad: `${PORTALCAM}/model/${x.ordner}`,
+      kopien: i === 0 ? [{ pfad: ssd(x.ordner), basis: ZIELE[0], netz: false, zusammenfassung: zf(x.ordner, 1, false) }] : [],
+    })),
+  scanziele: (a) => {
+    const d = a.dreh as { kurzname?: string | null; projekt: string; datum: string; name: string; ortKurzname?: string | null };
+    return (a.basis as string[]).map((b) => `${b}/${d.kurzname || kurz(d.projekt)}/${d.datum}_${d.ortKurzname || d.name}/11_SCAN/${a.scan}`);
+  },
+  scan_einlesen: async (a) => {
+    const auftrag = a.auftrag as { quelle: string; ziele: string[]; dreh: { datum: string } };
+    const gesamt = 7.1e9;
+    await emit("ingest://fortschritt", { phase: "kopieren", meldung: { art: "begonnen", dateien: 16, bytes: gesamt } });
+    for (let i = 1; i <= 20; i++) {
+      await warte(120);
+      await emit("ingest://fortschritt", { phase: "kopieren", meldung: { art: "bytes", gelesen: (gesamt * i) / 20 } });
+    }
+    await emit("ingest://fortschritt", { phase: "pruefen", ziel: 0, pfad: "" });
+    await warte(800);
+    const scan = auftrag.quelle.split("/").pop()!;
+    const gelb = scan.startsWith("Restaurant");
+    return {
+      scan,
+      urteile: auftrag.ziele.map((o) => ({ ordner: o, geprueft: 16, abweichungen: [], kopierfehler: null })),
+      kennungen: auftrag.ziele.map(() => ({ wert: "platte:disk4", sicher: true, art: "platte", seriennummer: null, beschreibung: "Samsung PSSD T7" })),
+      freigabe: { sicher: false, unabhaengige_kopien: 1, mindest_kopien: 2, kennung_unsicher: false, grund: "nur 1 von 2 Kopien", hinweise: [] },
+      pruefung: pruefung(gelb ? "gelb" : "gruen", gelb ? [{ stufe: "gelb", text: "Lücke von 2,1 s in der Trajektorie (nach 212 s)" }] : []),
+      berichte: [{ Ok: "/x.pdf" }],
+      auftraege: [],
+      nachtraege: [],
+    };
+  },
+  scan_hochladen: async (a) => {
+    const quelle = String(a.quelle);
+    const scan = quelle.split("/").pop()!;
+    const gesamt = 7.0e9;
+    for (let i = 0; i <= 30; i++) {
+      await warte(400);
+      await emit("ingest://hochladen", { scan, phase: "kopieren", bytes: (gesamt * i) / 30, gesamt, datei: "2026-10-16-114325.xbin" });
+    }
+    await emit("ingest://hochladen", { scan, phase: "pruefen", bytes: gesamt, gesamt, datei: null });
+    await warte(2000);
+    return { scan, ziel: quelle.replace(ZIELE[0], ZIELE[1]), vorher: { art: "neu" }, fertig: true, freigabe: null, urteile: [], entfernt: [], auftrag: null, bericht: null, hinweise: [] };
+  },
+  scan_hochladen_abbrechen: () => null,
+  scan_bestellen: () => null,
+  scans_liste: () => [
+    {
+      scan: "predigerhof_strasse_2026-10-16-111810", titel: "predigerhof_strasse", datum: "2026-10-16", zeit: "11:18:10",
+      pfad: "HAPPY_END/2026-10-16_PREDIGERHOF/11_SCAN/predigerhof_strasse_2026-10-16-111810", projekt: "HAPPY_END", drehordner: "2026-10-16_PREDIGERHOF",
+      kopien: [{ pfad: ssd("predigerhof_strasse_2026-10-16-111810"), basis: ZIELE[0], netz: false, zusammenfassung: null }, { pfad: "", basis: ZIELE[1], netz: true, zusammenfassung: null }],
+      zusammenfassung: { ...zf("predigerhof_strasse_2026-10-16-111810", 2, true) },
+      upload: { art: "fertig" },
+      auftrag: { format: 1, scan: "", auftragId: "sa-1", stufe: "import", erstellt: "2026-12-04T09:58:00Z", projekt: "HAPPY_END", drehordner: "2026-10-16_PREDIGERHOF", pfad: "", ampel: "gruen" },
+      ergebnis: { Ok: { auftragId: "sa-1", stufe: "import", zustand: "fertig", ampel: "gruen", befunde: [], lccVersion: "2.8.0" } },
+      ergebnisAktuell: true,
+    },
+    {
+      scan: "predigerhof_kreuzung_2026-10-16-114325", titel: "predigerhof_kreuzung", datum: "2026-10-16", zeit: "11:43:25",
+      pfad: "HAPPY_END/2026-10-16_PREDIGERHOF/11_SCAN/predigerhof_kreuzung_2026-10-16-114325", projekt: "HAPPY_END", drehordner: "2026-10-16_PREDIGERHOF",
+      kopien: [{ pfad: ssd("predigerhof_kreuzung_2026-10-16-114325"), basis: ZIELE[0], netz: false, zusammenfassung: null }],
+      zusammenfassung: zf("predigerhof_kreuzung_2026-10-16-114325", 1, false),
+      upload: { art: "unterbrochen", vorhanden: 9, gesamt: 16, bytesVorhanden: 4.1e9, bytesGesamt: 7.09e9 },
+      auftrag: null, ergebnis: null, ergebnisAktuell: false,
+    },
+    {
+      scan: "Restaurant_2026-12-03-134020", titel: "Restaurant", datum: "2026-12-03", zeit: "13:40:20",
+      pfad: "HAPPY_END/2026-12-03_OHNE_DREHORT/11_SCAN/Restaurant_2026-12-03-134020", projekt: "HAPPY_END", drehordner: "2026-12-03_OHNE_DREHORT",
+      kopien: [{ pfad: ssd("Restaurant_2026-12-03-134020", "2026-12-03_OHNE_DREHORT"), basis: ZIELE[0], netz: false, zusammenfassung: null }, { pfad: "", basis: ZIELE[1], netz: true, zusammenfassung: null }],
+      zusammenfassung: zf("Restaurant_2026-12-03-134020", 2, true, "gelb"),
+      upload: { art: "fertig" },
+      auftrag: { format: 1, scan: "", auftragId: "sa-2", stufe: "slam", erstellt: "2026-12-04T10:12:00Z", projekt: "HAPPY_END", drehordner: "2026-12-03_OHNE_DREHORT", pfad: "", ampel: "gelb" },
+      ergebnis: null, ergebnisAktuell: false,
+    },
+  ],
   "plugin:app|version": () => "Vorschau mit Beispieldaten, nichts wird kopiert",
   "plugin:updater|check": () => null,
   "plugin:opener|open_path": () => null,
@@ -298,6 +396,7 @@ const antworten: Record<string, (a: Record<string, unknown>) => unknown> = {
     return null;
   },
   plate_drehs: () => [
+    { id: "d0", name: "Predigerhof", datum: "2026-10-16", projektId: projekt.id, produktion: "", kurzname: "PREDIGERHOF" },
     { id: "d1", name: "Rheinufer", datum: "2026-10-28", projektId: projekt.id, produktion: "", kurzname: "RHEINUFER" },
     { id: "d2", name: "Münsterplatz", datum: "2026-10-28", projektId: projekt.id, produktion: "" },
   ],

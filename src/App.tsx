@@ -1,14 +1,17 @@
-// Gerüst: Kopfleiste mit den Seiten (Einlesen · Protokoll · Projekt · Prüfen · Einrichtung) und dem Stand der
+// Gerüst: Kopfleiste mit den Seiten (Einlesen · Protokoll · Projekt · Scans · Prüfen · Einrichtung) und dem Stand der
 // Verbindungen.
 // Der laufende Vorgang liegt über den Seiten (lauf.tsx): ein Seitenwechsel unterbricht nie eine Kopie.
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderKanban, HardDriveDownload, ListChecks, Moon, Settings, ShieldCheck, Sun, SunMoon } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import { message } from "@tauri-apps/plugin-dialog";
+import { FolderKanban, HardDriveDownload, ListChecks, Moon, ScanLine, Settings, ShieldCheck, Sun, SunMoon } from "lucide-react";
 import { anwenden, gemerkteWahl, type Wahl } from "./thema";
 import { Aktualisierung, useAktualisierung } from "./Aktualisierung";
 import { EinstellungenGeben, useEinstellungen } from "./einstellungen";
 import { KontoGeben, useKonto, type AbgleichStand } from "./konto";
 import { LaufGeben, useLauf } from "./lauf";
+import { ScansGeben, scanTitel, useScans } from "./scans";
 import { Status, zahl } from "./teile";
 import { zellenKopierenEinrichten } from "./zwischenablage";
 import { projektkante } from "./projektfarbe";
@@ -16,14 +19,16 @@ import { Einlesen } from "./seiten/Einlesen";
 import { Protokoll } from "./seiten/Protokoll";
 import { Projekt } from "./seiten/Projekt";
 import { Pruefen } from "./seiten/Pruefen";
+import { ScansSeite } from "./seiten/Scans";
 import { Einrichtung } from "./seiten/Einrichtung";
 
-type Seite = "einlesen" | "protokoll" | "projekt" | "pruefen" | "einrichtung";
+type Seite = "einlesen" | "protokoll" | "projekt" | "scans" | "pruefen" | "einrichtung";
 
 const SEITEN: { id: Seite; text: string; Zeichen: typeof Settings }[] = [
   { id: "einlesen", text: "Einlesen", Zeichen: HardDriveDownload },
   { id: "protokoll", text: "Protokoll", Zeichen: ListChecks },
   { id: "projekt", text: "Projekt", Zeichen: FolderKanban },
+  { id: "scans", text: "Scans", Zeichen: ScanLine },
   { id: "pruefen", text: "Prüfen", Zeichen: ShieldCheck },
   { id: "einrichtung", text: "Einrichtung", Zeichen: Settings },
 ];
@@ -33,7 +38,9 @@ export function App() {
     <EinstellungenGeben>
       <KontoGeben>
         <LaufGeben>
-          <Gerust />
+          <ScansGeben>
+            <Gerust />
+          </ScansGeben>
         </LaufGeben>
       </KontoGeben>
     </EinstellungenGeben>
@@ -54,6 +61,7 @@ function Gerust() {
   useEffect(() => anwenden(wahl), [wahl]);
   const { update, pflicht, version } = useAktualisierung();
   const lauf = useLauf();
+  const scans = useScans();
   const konto = useKonto();
   const e = useEinstellungen();
 
@@ -70,6 +78,22 @@ function Gerust() {
     }, 20_000);
     return () => window.clearTimeout(t);
   }, [konto.darfSchreiben, konto.zugang, lauf.laeuft, e.ziele]);
+
+  // Fenster schliessen ist gesperrt, solange kopiert oder hochgeladen wird (lib.rs): sagen, warum.
+  const scansRef = useRef(scans);
+  scansRef.current = scans;
+  useEffect(() => {
+    const weg = listen("ingest://schliessen-gesperrt", () => {
+      const s = scansRef.current;
+      const text = s.hochladenLaeuft && !s.einlesenLaeuft
+        ? "Der Upload aufs NAS läuft. Auf der Seite Scans „Anhalten“, dann lässt sich die App schliessen; der Upload setzt beim nächsten Start an derselben Stelle fort."
+        : "Es wird gerade kopiert und geprüft. Die App lässt sich danach schliessen; ein laufender Kopiervorgang wird nie unterbrochen.";
+      message(text, { title: "Schliessen geht gerade nicht", kind: "info" }).catch(() => {});
+    });
+    return () => {
+      weg.then((f) => f());
+    };
+  }, []);
 
   // Doppelklick auf eine Tabellenzelle kopiert ihren Wert; kurz anzeigen, was kopiert wurde.
   const [kopiert, setKopiert] = useState<string | null>(null);
@@ -119,6 +143,21 @@ function Gerust() {
           ))}
         </nav>
         <div className="kopf-stand">
+          {scans.einlesenLaeuft && seite !== "einlesen" && (
+            <button className="kopf-lauf" onClick={() => setSeite("einlesen")}>
+              <Status ton="laeuft">Liest Scan ein · {scanTitel(scans.aktuell)}</Status>
+            </button>
+          )}
+          {scans.hochladenLaeuft && seite !== "scans" && (
+            <button className="kopf-lauf" onClick={() => setSeite("scans")}>
+              <Status ton="laeuft">
+                {scans.hochFortgang?.phase === "pruefen"
+                  ? "Prüft auf dem NAS"
+                  : `Lädt hoch ${scans.hochFortgang?.gesamt ? zahl((scans.hochFortgang.bytes / scans.hochFortgang.gesamt) * 100, 0) : 0} %`}{" "}
+                · {scanTitel(scans.hochFortgang?.scan)}
+              </Status>
+            </button>
+          )}
           {lauf.laeuft && seite !== "einlesen" && lauf.phase !== "nachpruefen" && (
             <button className="kopf-lauf" onClick={() => setSeite("einlesen")}>
               <Status ton="laeuft">
@@ -153,7 +192,8 @@ function Gerust() {
           </button>
         </div>
       </header>
-      <Aktualisierung update={update} pflicht={pflicht} laeuft={lauf.laeuft} />
+      {/* Nie ein Update während einer Kopie, auch nicht während eines Scans oder Uploads. */}
+      <Aktualisierung update={update} pflicht={pflicht} laeuft={lauf.laeuft || scans.einlesenLaeuft || scans.hochladenLaeuft} />
       <div className="inhalt">
         {seite === "einlesen" && (
           <Einlesen pflicht={pflicht} zurEinrichtung={zurEinrichtung} zumProtokoll={() => setSeite("protokoll")} />
@@ -167,6 +207,7 @@ function Gerust() {
           />
         )}
         {seite === "projekt" && <Projekt zurEinrichtung={zurEinrichtung} />}
+        {seite === "scans" && <ScansSeite />}
         {seite === "pruefen" && <Pruefen vorschlag={kaskadeQuelle} />}
         {seite === "einrichtung" && <Einrichtung wahl={wahl} setWahl={setWahl} />}
       </div>
@@ -178,8 +219,10 @@ function Gerust() {
  *  gehört zum Projekt, mit dem sie gestartet wurde. */
 function ProjektWahl() {
   const lauf = useLauf();
+  const scans = useScans();
   const konto = useKonto();
-  const gesperrt = lauf.laeuft ? "Während eine Karte kopiert, bleibt das Projekt gleich" : undefined;
+  const laeuft = lauf.laeuft || scans.einlesenLaeuft;
+  const gesperrt = laeuft ? "Während eine Karte oder ein Scan kopiert, bleibt das Projekt gleich" : undefined;
   // Ohne Netz die gemerkten Projekte (fester Kurzname); nur wenn nie eines geladen wurde, freier Text.
   if (konto.verbindung !== "verbunden" && konto.projekte.length === 0)
     return (
@@ -188,7 +231,7 @@ function ProjektWahl() {
         <input
           value={lauf.projektText}
           placeholder="Projekt"
-          disabled={lauf.laeuft}
+          disabled={laeuft}
           onChange={(ev) => {
             lauf.setProjektText(ev.target.value);
             lauf.setPaProjekt(null);
@@ -202,7 +245,7 @@ function ProjektWahl() {
       <span className="unsichtbar">Projekt</span>
       <select
         value={aktuell}
-        disabled={lauf.laeuft}
+        disabled={laeuft}
         onChange={(ev) => lauf.projektWaehlen(konto.projekte.find((x) => x.id === ev.target.value) ?? null)}
       >
         <option value="">Projekt wählen …</option>

@@ -44,6 +44,11 @@ pub struct Auftrag {
     /// vorhandene Dateien gleicher Grösse bleiben, nur Fehlendes wird geschrieben; zurückgelesen wird alles. Nach
     /// einem erneuten Abbruch wird hier nichts gelöscht (nur die eigenen halben Dateien), damit es weitergehen kann.
     pub fortsetzen: Vec<PathBuf>,
+    /// Nur mit `fortsetzen` (Upload aufs NAS, `kaskade::aus_kopie_fortsetzbar`): Auch halb geschriebene Dateien
+    /// (`…ingest-teil`) bleiben nach einem Abbruch stehen und werden beim nächsten Lauf ab ihrem Ende fortgesetzt
+    /// (der letzte Block wird neu geschrieben). Gelesen und gerechnet wird trotzdem jede Datei ganz, und das
+    /// Zurücklesen prüft jedes Byte des Ziels gegen die Quelle: Fortsetzen spart nur das Schreiben übers Netz.
+    pub teile_fortsetzen: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,7 +158,8 @@ pub fn kopieren(auftrag: &Auftrag, abbruch: &AtomicBool, mut melden: impl FnMut(
         return Err(Fehler::KeinZiel);
     }
     for ziel in &auftrag.ziele {
-        ziel_vorbereiten(ziel, auftrag.fortsetzen.contains(ziel))?;
+        let fortsetzen = auftrag.fortsetzen.contains(ziel);
+        ziel_vorbereiten(ziel, fortsetzen, fortsetzen && auftrag.teile_fortsetzen)?;
     }
     let beginn = Utc::now();
     let (ordner, eintraege, ausgelassen) = inhalt(&auftrag.quelle)?;
@@ -170,7 +176,8 @@ pub fn kopieren(auftrag: &Auftrag, abbruch: &AtomicBool, mut melden: impl FnMut(
         let z = Arc::clone(&zustand);
         let wurzel = ziel.clone();
         let fortsetzen = auftrag.fortsetzen.contains(ziel);
-        faeden.push(thread::spawn(move || schreiben(&wurzel, rx, &z, fortsetzen)));
+        let teile = fortsetzen && auftrag.teile_fortsetzen;
+        faeden.push(thread::spawn(move || schreiben(&wurzel, rx, &z, fortsetzen, teile)));
         kanaele.push(Some(tx));
         zustaende.push(zustand);
     }
@@ -340,8 +347,12 @@ pub fn ueberblick_dateien(quelle: &Path) -> Ergebnis<std::collections::BTreeMap<
 
 /// Legt den Zielordner an. Ein bestehender, nicht leerer Ordner wird nie überschrieben; was nur das Betriebssystem
 /// hineingelegt hat (z. B. `.DS_Store` nach dem Öffnen im Finder), zählt als leer, wie in `zielstand`.
-/// Beim Fortsetzen bleibt der Ordner, nur halbe Dateien des abgebrochenen Laufs (`…ingest-teil`) werden entfernt.
-fn ziel_vorbereiten(ziel: &Path, fortsetzen: bool) -> Ergebnis<()> {
+/// Beim Fortsetzen bleibt der Ordner, nur halbe Dateien des abgebrochenen Laufs (`…ingest-teil`) werden entfernt,
+/// ausser sie sollen selbst fortgesetzt werden (`teile`).
+fn ziel_vorbereiten(ziel: &Path, fortsetzen: bool, teile: bool) -> Ergebnis<()> {
+    if teile {
+        return std::fs::create_dir_all(ziel).map_err(|e| Fehler::ZielSchreiben { pfad: ziel.into(), quelle: e });
+    }
     if fortsetzen {
         for e in walkdir::WalkDir::new(ziel).into_iter().flatten() {
             if e.file_type().is_file() && e.file_name().to_string_lossy().ends_with(TEIL_ENDUNG) {
@@ -475,8 +486,12 @@ fn festschreiben(ausstehend: &mut Vec<Ausstehend>, beruehrt: &mut BTreeSet<PathB
 
 /// Schreib-Faden eines Ziels. Jede Datei entsteht unter `<name>.ingest-teil` und wird erst umbenannt, wenn sie sicher
 /// auf der Platte ist (siehe [`festschreiben`]). Nach einem Fehler nimmt der Faden weiter Nachrichten an und verwirft sie.
-fn schreiben(wurzel: &Path, rx: Receiver<AnZiel>, zustand: &Mutex<Option<String>>, fortsetzen: bool) {
+/// `teile`: halbe Dateien bleiben bei Fehler und Abbruch stehen, eine vorhandene wird ab ihrem Ende fortgesetzt
+/// ([`Auftrag::teile_fortsetzen`]).
+fn schreiben(wurzel: &Path, rx: Receiver<AnZiel>, zustand: &Mutex<Option<String>>, fortsetzen: bool, teile: bool) {
     let mut offen: Option<(std::fs::File, PathBuf, PathBuf)> = None;
+    // Bytes der laufenden Datei, die schon im Teil stehen: ihre Blöcke werden nicht noch einmal geschrieben.
+    let mut ueberspringen = 0u64;
     let mut ausstehend: Vec<Ausstehend> = Vec::new();
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut, unused_variables))]
     let mut buendel_bytes = 0u64;
@@ -515,12 +530,32 @@ fn schreiben(wurzel: &Path, rx: Receiver<AnZiel>, zustand: &Mutex<Option<String>
                             format!("existiert schon: {}", endgueltig.display()),
                         ));
                     }
+                    ueberspringen = 0;
+                    if teile {
+                        if let Some(laenge) = std::fs::metadata(&teil).ok().filter(|m| m.is_file()).map(|m| m.len()) {
+                            if laenge <= groesse {
+                                // Ganze Blöcke behalten, den letzten nicht: sein Ende kann beim Abbruch halb
+                                // angekommen sein. Was bleibt, prüft das Zurücklesen wie alles andere.
+                                let block = BLOCK as u64;
+                                let behalten = (laenge / block).saturating_sub(1) * block;
+                                offen = Some((ohne_cache::zum_fortschreiben(&teil, behalten)?, teil, endgueltig));
+                                ueberspringen = behalten;
+                                return Ok(());
+                            }
+                            std::fs::remove_file(&teil)?;
+                        }
+                    }
                     offen = Some((ohne_cache::zum_schreiben(&teil)?, teil, endgueltig));
                 }
                 AnZiel::Block(daten) => {
                     if let Some((datei, _, _)) = &mut offen {
-                        datei.write_all(&daten)?;
-                        buendel_bytes += daten.len() as u64;
+                        let n = ueberspringen.min(daten.len() as u64);
+                        ueberspringen -= n;
+                        let rest = &daten[n as usize..];
+                        if !rest.is_empty() {
+                            datei.write_all(rest)?;
+                            buendel_bytes += rest.len() as u64;
+                        }
                     }
                 }
                 AnZiel::Fertig(geaendert) => {
@@ -559,20 +594,29 @@ fn schreiben(wurzel: &Path, rx: Receiver<AnZiel>, zustand: &Mutex<Option<String>
             kaputt = true;
             *zustand.lock().expect("Zustand") = Some(e.to_string());
             if let Some((_, teil, _)) = offen.take() {
-                let _ = std::fs::remove_file(teil);
+                if !teile {
+                    let _ = std::fs::remove_file(teil);
+                }
             }
             for a in ausstehend.drain(..) {
-                let _ = std::fs::remove_file(a.teil);
+                if !teile {
+                    let _ = std::fs::remove_file(a.teil);
+                }
             }
         }
     }
     // Kanal zu: Abbruch oder Fehler der Quelle mitten in einer Datei. Halbe und nicht festgeschriebene Dateien
-    // wegräumen (sie tragen noch die Endung `.ingest-teil`).
+    // wegräumen (sie tragen noch die Endung `.ingest-teil`); beim Fortsetzen von Teilen bleiben sie für den nächsten
+    // Lauf stehen.
     if let Some((_, teil, _)) = offen.take() {
-        let _ = std::fs::remove_file(teil);
+        if !teile {
+            let _ = std::fs::remove_file(teil);
+        }
     }
     for a in ausstehend.drain(..) {
-        let _ = std::fs::remove_file(a.teil);
+        if !teile {
+            let _ = std::fs::remove_file(a.teil);
+        }
     }
 }
 

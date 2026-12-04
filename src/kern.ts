@@ -353,3 +353,131 @@ export const kopieAusKopie = (a: {
   zugang: unknown;
   projekt: { id: string; kurzname: string } | null;
 }) => invoke<KaskadenErgebnis>("kopie_aus_kopie", a);
+
+/* -------------------------------------------------------------------------------------------------------------- */
+// Scans der PortalCam (Marlon 04.12.2026; Kern `scan.rs`, App `src-tauri/src/scan.rs`, Systemkarte „Scans der PortalCam“).
+
+export type Ampel = "gruen" | "gelb" | "rot";
+export type ScanBefund = { stufe: Ampel; text: string };
+export type ScanKennzahlen = {
+  beginn?: string;
+  scanDauerS?: number;
+  trajektorieS?: number;
+  posen: number;
+  groessteLueckeS?: number;
+  streckeM?: number;
+  punkteVorschau?: number;
+  modell?: string;
+  software?: string;
+  xbinBytes?: number;
+};
+export type ScanPruefung = { ampel: Ampel; befunde: ScanBefund[]; kennzahlen: ScanKennzahlen };
+export type ScanKopieEintrag = { ablage: string; art: "platte" | "nas" | "unbestimmt"; geraet: string; sicher: boolean; geprueftAm: string };
+export type ScanZusammenfassung = {
+  format: number;
+  scan: string;
+  beginn: string;
+  version: string;
+  freigegeben: boolean;
+  unabhaengigeKopien: number;
+  mindestKopien: number;
+  grund: string;
+  pruefung: ScanPruefung;
+  kopien: ScanKopieEintrag[];
+  projekt?: Record<string, string>;
+};
+export type Stufe = "import" | "slam" | "voll";
+export type ScanAuftrag = {
+  format: number;
+  scan: string;
+  auftragId: string;
+  stufe: Stufe;
+  erstellt: string;
+  projekt: string;
+  drehordner: string;
+  pfad: string;
+  ampel: Ampel;
+  frueher?: { auftragId: string; stufe: Stufe; erstellt: string }[];
+};
+export type AdaErgebnis = {
+  auftragId?: string | null;
+  stufe?: Stufe | null;
+  zustand: "wartet" | "laeuft" | "pausiert" | "fertig" | "fehler" | "unbekannt";
+  ampel?: "gruen" | "gelb" | "rot" | "ungetestet" | "unbekannt" | null;
+  befunde: ScanBefund[];
+  lccVersion?: string | null;
+  aktualisiert?: string | null;
+  fertig?: string | null;
+};
+export type ScanQuelle = { pfad: string; ordner: string; titel: string; datum: string; zeit: string; bytes: number; dateien: number };
+export type ScanKopie = { pfad: string; basis: string; netz: boolean; zusammenfassung: ScanZusammenfassung | null };
+export type ScanAufKamera = ScanQuelle & { kopien: ScanKopie[] };
+export type UploadStand =
+  | { art: "neu" }
+  | { art: "unterbrochen"; vorhanden: number; gesamt: number; bytesVorhanden: number; bytesGesamt: number }
+  | { art: "fertig" }
+  | { art: "abweichend"; grund: string };
+export type ScanEinlesenErgebnis = {
+  scan: string;
+  urteile: Urteil[];
+  kennungen: Kennung[];
+  freigabe: Freigabe;
+  pruefung: ScanPruefung;
+  berichte: ({ Ok: string } | { Err: string })[];
+  auftraege: string[];
+  nachtraege: string[];
+};
+export type UploadErgebnis = {
+  scan: string;
+  ziel: string;
+  vorher: UploadStand;
+  fertig: boolean;
+  freigabe: Freigabe | null;
+  urteile: Urteil[];
+  entfernt: string[];
+  auftrag: ScanAuftrag | null;
+  bericht: string | null;
+  hinweise: string[];
+};
+export type UploadFortschritt = { scan: string; phase: "kopieren" | "pruefen"; bytes: number; gesamt: number; datei: string | null };
+export type ScanEintrag = {
+  scan: string;
+  titel: string;
+  datum: string;
+  zeit: string;
+  pfad: string;
+  projekt: string;
+  drehordner: string;
+  kopien: ScanKopie[];
+  zusammenfassung: ScanZusammenfassung | null;
+  upload: UploadStand | null;
+  auftrag: ScanAuftrag | null;
+  ergebnis: { Ok: AdaErgebnis } | { Err: string } | null;
+  ergebnisAktuell: boolean;
+};
+
+export const scansAufKamera = (wurzel: string, basen: string[]) => invoke<ScanAufKamera[]>("scans_auf_kamera", { wurzel, basen });
+export const scanziele = (scan: string, basis: string[], dreh: Dreh) => invoke<string[]>("scanziele", { scan, basis, dreh });
+export const scanEinlesen = (auftrag: KartenAuftragDaten, stufe: Stufe) =>
+  invoke<ScanEinlesenErgebnis>("scan_einlesen", { auftrag, stufe });
+export const scanHochladen = (quelle: string, nasBasis: string, stufe: Stufe, mindestKopien: number) =>
+  invoke<UploadErgebnis>("scan_hochladen", { quelle, nasBasis, stufe, mindestKopien });
+export const scanHochladenAbbrechen = () => invoke<void>("scan_hochladen_abbrechen");
+export const scanBestellen = (nasScan: string, stufe: Stufe) => invoke<ScanAuftrag>("scan_bestellen", { nasScan, stufe });
+export const scansListe = (basen: string[], nas: string | null) => invoke<ScanEintrag[]>("scans_liste", { basen, nas });
+export const aufHochladen = (f: (p: UploadFortschritt) => void): Promise<UnlistenFn> =>
+  listen<UploadFortschritt>("ingest://hochladen", (e) => f(e.payload));
+
+/** Felder des Einlese-Auftrags, die ein Scan braucht (gleiche Form wie beim Einlesen einer Karte). */
+export type KartenAuftragDaten = {
+  quelle: string;
+  ziele: string[];
+  mitMd5: boolean;
+  mindestKopien: number;
+  zweimalLesen?: boolean;
+  dreh: Dreh;
+  zurSeite?: string[];
+  fortsetzen?: string[];
+  wenigerKopienBestaetigt?: boolean;
+  projektAngaben?: { firma?: string | null; regie?: string | null; dop?: string | null } | null;
+};

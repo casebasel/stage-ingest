@@ -26,7 +26,7 @@ pub struct Laufwerk {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Karte {
-    /// „ARRI“, „Sony“, „Blackmagic“ oder „Kamera“ (DCIM).
+    /// „ARRI“, „Sony“, „Blackmagic“, „Kamera“ (DCIM) oder „PortalCam“ (Scanner, `clips` = Scans).
     pub kamera: String,
     pub clips: usize,
     /// Summe der Clipgrössen (nur Clips, ohne Begleitdateien).
@@ -105,7 +105,19 @@ pub fn karte_erkennen(wurzel: &Path) -> Option<Karte> {
         let tiefe = e.depth();
         let endung = Path::new(&*name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
         let pfad = e.path().to_string_lossy().replace('\\', "/").to_uppercase();
-        let gefunden = if tiefe <= 3 && arri_clip(&name) && matches!(endung.as_str(), "mov" | "mxf" | "ari" | "arx") {
+        // PortalCam (XGRIDS): `model/<Name>_JJJJ-MM-TT-HHMMSS/<Stempel>.xbin`, ein „Clip“ je Scan (crate::scan).
+        let portalcam = tiefe == 3
+            && endung == "xbin"
+            && e.path().parent().is_some_and(|scan| {
+                scan.file_name().is_some_and(|n| crate::scan::name_lesen(&n.to_string_lossy()).is_some())
+                    && scan.parent().is_some_and(|m| {
+                        m.parent() == Some(wurzel)
+                            && m.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::scan::MODELL_ORDNER))
+                    })
+            });
+        let gefunden = if portalcam {
+            Some(crate::scan::GERAET)
+        } else if tiefe <= 3 && arri_clip(&name) && matches!(endung.as_str(), "mov" | "mxf" | "ari" | "arx") {
             Some("ARRI")
         } else if endung == "braw" && tiefe <= 3 {
             Some("Blackmagic")
@@ -351,6 +363,27 @@ mod tests {
         assert_eq!(n, ["A004C001_261008_R132", "A004C002_261008_R132", "A004C003_261008_R132"]);
     }
     use std::fs;
+
+    #[test]
+    fn portalcam_wird_erkannt_ihre_kopie_nicht() {
+        let t = tempfile::tempdir().unwrap();
+        crate::scan::tests::scan_bauen(t.path(), "Restaurant_2026-10-16-134020", 10, 1);
+        crate::scan::tests::scan_bauen(t.path(), "predigerhof_kreuzung_2026-10-16-114325", 10, 1);
+        fs::create_dir_all(t.path().join(".Spotlight-V100")).unwrap();
+        let k = karte_erkennen(t.path()).unwrap();
+        assert_eq!((k.kamera.as_str(), k.clips), ("PortalCam", 2));
+        // Eine Kopie im Drehordner (mit ascmhl) ist keine Kamera, auch wenn eine Platte nur Scans trägt.
+        let platte = tempfile::tempdir().unwrap();
+        let s = platte.path().join("P/2026-10-16_X/11_SCAN/Restaurant_2026-10-16-134020");
+        fs::create_dir_all(s.join("ascmhl")).unwrap();
+        fs::write(s.join("2026-10-16-134020.xbin"), b"x").unwrap();
+        assert!(karte_erkennen(platte.path()).is_none());
+        // `.xbin` ausserhalb von model/<Scan>/ zählt nicht.
+        let lose = tempfile::tempdir().unwrap();
+        fs::create_dir_all(lose.path().join("model/kein_scan")).unwrap();
+        fs::write(lose.path().join("model/kein_scan/a.xbin"), b"x").unwrap();
+        assert!(karte_erkennen(lose.path()).is_none());
+    }
 
     #[test]
     fn arri_clipnamen() {

@@ -65,3 +65,19 @@ export const datumZeit = (iso: string) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+
+/** Kurzname-Vorschlag aus dem Projektnamen (gleiche Regel wie der Kern `struktur::kurzname_vorschlag`). */
+export const kurz = (p: string) =>
+  p
+    .trim()
+    .replace(/[äÄ]/g, "AE")
+    .replace(/[öÖ]/g, "OE")
+    .replace(/[üÜ]/g, "UE")
+    .replace(/[ßẞ]/g, "SS")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+/, "")
+    .slice(0, 32)
+    .replace(/_+$/, "") || "OHNE_PROJEKT";

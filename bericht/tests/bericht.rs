@@ -62,6 +62,7 @@ fn bericht_wird_gesetzt() {
                 werte: "EI 800 · 5600 K · Tint 0 · ARRI 709 · LogC3".into(),
                 bilder: vec![jpeg(); 3],
             }],
+            scan: None,
         },
     )
     .unwrap();
@@ -69,6 +70,42 @@ fn bericht_wird_gesetzt() {
     if let Ok(ziel) = std::env::var("BERICHT_PROBE") {
         fs::write(ziel, &pdf).unwrap();
     }
+    // Derselbe Bericht als Scan der PortalCam: Abschnitt „Scan-Prüfung“ mit Ampel.
+    let scan = pdf_scan(&kopie, &urteile, &kennungen, &freigabe);
+    assert!(scan.starts_with(b"%PDF"));
+    if let Ok(ziel) = std::env::var("BERICHT_PROBE_SCAN") {
+        fs::write(ziel, &scan).unwrap();
+    }
+}
+
+fn pdf_scan(
+    kopie: &ingest_kern::kopie::Kopie,
+    urteile: &[ingest_kern::pruefen::Urteil],
+    kennungen: &[ingest_kern::geraet::Kennung],
+    freigabe: &ingest_kern::freigabe::Freigabe,
+) -> Vec<u8> {
+    pdf(
+        kopie,
+        urteile,
+        kennungen,
+        freigabe,
+        0,
+        &Angaben {
+            version: "0.1.0",
+            mit_md5: true,
+            projekt: vec![],
+            clips: vec![],
+            scan: Some(ingest_bericht::ScanBericht {
+                ampel: "gelb".into(),
+                befunde: vec![["gelb".into(), "Lücke von 2.1 s in der Trajektorie (nach 100 s)".into()]],
+                werte: vec![
+                    ["Scan-Dauer".into(), "385 s".into()],
+                    ["Trajektorie".into(), "369,9 s · 3700 Posen".into()],
+                ],
+            }),
+        },
+    )
+    .unwrap()
 }
 
 /// Kleines JPEG (16 x 9, grau) für den Abschnitt „Clips“.

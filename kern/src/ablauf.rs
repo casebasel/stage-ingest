@@ -72,6 +72,7 @@ pub fn sichern(a: &Ablauf, abbruch: &AtomicBool, mut melden: impl FnMut(Meldung)
         mit_md5: a.mit_md5,
         vorhandene: a.vorhandene.clone(),
         fortsetzen: a.fortsetzen.clone(),
+        teile_fortsetzen: false,
     };
     let kopie = kopieren(&k, abbruch, |m| melden(Meldung::Kopieren(m))).map_err(|e| e.to_string())?;
     // Fehler oder Abbruch nach dem Kopieren: in diesem Lauf neu angelegte Ziele sind ungeprüft wertlos und würden den

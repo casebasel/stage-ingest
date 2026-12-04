@@ -2850,3 +2850,24 @@ th.finder-name .finder-kopf {
   width: 40%;
   max-width: 0;
 }
+
+/* --- Scans der PortalCam -------------------------------------------------------------------------------------- */
+
+.schalter-zeile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+.tabelle td .knopf-klein + .knopf-klein {
+  margin-left: 6px;
+}
+.pruefen .gesamt {
+  margin: 12px;
+}
+.spalte-ampel {
+  min-width: 220px;
+}
+.ohne-umbruch {
+  white-space: nowrap;
+}

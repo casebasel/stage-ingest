@@ -38,7 +38,12 @@ import {
 import { useEinstellungen } from "../einstellungen";
 import { drehsVon, useKonto } from "../konto";
 import { useLauf, type Quelle } from "../lauf";
-import { Pfad, Status, dauerText, name, zahl, type Ton } from "../teile";
+import { Pfad, Status, dauerText, kurz, name, zahl, type Ton } from "../teile";
+import { PortalCamAuftrag } from "./Scans";
+
+/** „14 Clips“ oder bei der PortalCam „3 Scans“. */
+const inhaltText = (kamera: string | undefined, n: number) =>
+  kamera === "PortalCam" ? `${n} ${n === 1 ? "Scan" : "Scans"}` : `${n} Clips`;
 
 const ALLE_MS = 3000;
 
@@ -113,7 +118,7 @@ export function Einlesen({
           <div className="angebot" role="status">
             <MemoryStick size={18} strokeWidth={1.75} aria-hidden />
             <span>
-              <strong>{angebot.name}</strong> erkannt · {angebot.karte!.kamera} · {angebot.karte!.clips} Clips ·{" "}
+              <strong>{angebot.name}</strong> erkannt · {angebot.karte!.kamera} · {inhaltText(angebot.karte!.kamera, angebot.karte!.clips)} ·{" "}
               {bytesText(angebot.karte!.bytes)}. Einlesen?
             </span>
             <span className="angebot-knoepfe">
@@ -126,7 +131,9 @@ export function Einlesen({
             </span>
           </div>
         )}
-        {lauf.laeuft && lauf.phase !== "nachpruefen" ? (
+        {lauf.quelle?.kamera === "PortalCam" ? (
+          <PortalCamAuftrag quelle={lauf.quelle} />
+        ) : lauf.laeuft && lauf.phase !== "nachpruefen" ? (
           <Fortschritt />
         ) : lauf.ergebnis && !lauf.quelle ? (
           <Urteil ergebnis={lauf.ergebnis} steckt={gleicheKarte} andereKarte={andereKarte} zumProtokoll={zumProtokoll} />
@@ -196,7 +203,7 @@ function Quellen({ laufwerke, zielBasis }: { laufwerke: Laufwerk[]; zielBasis: s
             <span className="quelle-name">{l.name}</span>
             <span className="quelle-info">
               {l.karte
-                ? `${l.karte.kamera} · ${l.karte.clips} Clips · ${bytesText(l.karte.bytes)}`
+                ? `${l.karte.kamera} · ${inhaltText(l.karte.kamera, l.karte.clips)} · ${bytesText(l.karte.bytes)}`
                 : l.frei !== null
                     ? `${bytesText(l.frei)} frei`
                     : l.netz
@@ -704,20 +711,7 @@ function Auftrag({ pflicht, zurEinrichtung, laufwerke }: { pflicht: boolean; zur
   );
 }
 
-export const kurz = (p: string) =>
-  p
-    .trim()
-    .replace(/[äÄ]/g, "AE")
-    .replace(/[öÖ]/g, "OE")
-    .replace(/[üÜ]/g, "UE")
-    .replace(/[ßẞ]/g, "SS")
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_+/, "")
-    .slice(0, 32)
-    .replace(/_+$/, "") || "OHNE_PROJEKT";
+export { kurz } from "../teile";
 
 /** Mit Projekt aus dem Plate Assistant: kein Drehort von Hand. Zeigt, wohin die Clips der Karte gehören (über die
  *  Takes aller Drehorte des Projekts); die Karte kommt zum Drehort mit den meisten Clips. */

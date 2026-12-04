@@ -9,6 +9,7 @@
 //!   04_BERICHTE/            PDF-Berichte
 //!   05_METADATEN/           ALE, Bewegungsdaten pro Clip (Phase 2)
 //!   07_RENDER/              Renders aus Unreal; gehört der Stage (Plugin 0.18.0, 17.10.2026), der Ingest schreibt nie hinein
+//!   11_SCAN/<Scanordner>/   Gaussian-Splat-Scans der PortalCam, je Scan 1:1 + ascmhl/ (Marlon 04.12.2026)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ pub const PLATES: &str = "02_PLATES";
 pub const TON: &str = "03_TON";
 pub const BERICHTE: &str = "04_BERICHTE";
 pub const METADATEN: &str = "05_METADATEN";
+/// Scans der PortalCam (XGRIDS), je Scan ein Ordner wie auf der Kamera (Systemkarte BESITZ, 04.12.2026).
+pub const SCAN: &str = "11_SCAN";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,7 +117,13 @@ pub fn kartenziel(basis: &Path, dreh: &Dreh, karte: &str) -> PathBuf {
     drehordner(basis, dreh).join(KAMERA).join(ordnername(karte))
 }
 
-/// Wohin der Bericht einer Karte gehört: in einer Drehstruktur nach `04_BERICHTE/`, sonst neben den Kartenordner.
+/// Zielordner eines Scans im Dreh: `<Dreh>/11_SCAN/<Scanordner>` (Name wie auf der Kamera).
+pub fn scanziel(basis: &Path, dreh: &Dreh, scan: &str) -> PathBuf {
+    drehordner(basis, dreh).join(SCAN).join(ordnername(scan))
+}
+
+/// Wohin der Bericht einer Karte (oder eines Scans) gehört: in einer Drehstruktur nach `04_BERICHTE/`, sonst neben
+/// den Kartenordner.
 pub fn berichtordner(kartenziel: &Path) -> PathBuf {
     neben(kartenziel, BERICHTE)
 }
@@ -126,7 +135,7 @@ pub fn metadatenordner(kartenziel: &Path) -> PathBuf {
 
 fn neben(kartenziel: &Path, ordner: &str) -> PathBuf {
     match kartenziel.parent() {
-        Some(kamera) if kamera.file_name().is_some_and(|n| n == KAMERA) => {
+        Some(kamera) if kamera.file_name().is_some_and(|n| n == KAMERA || n == SCAN) => {
             kamera.parent().map(|d| d.join(ordner)).unwrap_or_else(|| kamera.to_path_buf())
         }
         Some(eltern) => eltern.to_path_buf(),

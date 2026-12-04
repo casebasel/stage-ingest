@@ -20,6 +20,18 @@ pub(crate) fn zum_schreiben(pfad: &Path) -> io::Result<File> {
     Ok(datei)
 }
 
+/// Öffnet eine halb geschriebene Datei zum Weiterschreiben: auf `laenge` gekürzt, Schreibposition am Ende
+/// (Upload fortsetzen, `kopie::Auftrag::teile_fortsetzen`).
+pub(crate) fn zum_fortschreiben(pfad: &Path, laenge: u64) -> io::Result<File> {
+    use std::io::{Seek, SeekFrom};
+    let mut datei = std::fs::OpenOptions::new().write(true).open(pfad)?;
+    datei.set_len(laenge)?;
+    datei.seek(SeekFrom::Start(laenge))?;
+    #[cfg(target_os = "macos")]
+    kein_cache(&datei)?;
+    Ok(datei)
+}
+
 #[cfg(target_os = "macos")]
 fn kein_cache(datei: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;

@@ -22,6 +22,12 @@ Gebaut ist der Kern (siehe KONZEPT Kapitel 14). Offen, in dieser Reihenfolge:
      Byte 416/420/432 = 25000); eindeutig erst mit einem Clip, bei dem Sensor- und Projekt-fps verschieden sind
 4. Erst danach: Stage Ingest am Dreh einsetzen, die ersten Tage parallel zum bisherigen Werkzeug.
 
+## PortalCam-Scans (Marlon 04.12.2026, KONZEPT 7i, Systemkarte „Scans der PortalCam“)
+
+- ~~Erkennen, je Scan geprüft nach `11_SCAN`, Ampel, fortsetzbarer Upload aufs NAS, Merkdatei, Ergebnis der Ada, Seite Scans~~ gebaut 04.12.2026 (Simulationen und drei echte Scans ohne Fehler)
+- **Test mit der echten PortalCam am Mac** (Marlon): Erkennen, Einlesen auf die externe SSD, Upload über ZeroTier mit einem absichtlichen Abbruch (WLAN aus), Merkdatei auf dem NAS, Ergebnis der Ada
+- Danach Release; später: Scans in Projektseite und Protokoll, Einsortieren aus `OHNE_DREHORT`, Zeilen in der gemeinsamen Datenbank (erst mit Marlon und dem Plate Assistant)
+
 ## Projektfarben und sofortige Rückmeldung (Systemkarte DESIGN-GEMEINSAM 02d9952, Marlon 08.11.2026)
 
 **Gebaut in 0.1.79** (`src/projektfarbe.ts`, Kante an Projektwahl, Projektchip und Protokoll; Ein-Hinweis-Regel auf der Projektseite; Update-Banner und Rückfrage ohne Hinweisfläche). Ursprüngliche Notiz:

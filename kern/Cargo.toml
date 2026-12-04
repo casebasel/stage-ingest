@@ -22,6 +22,8 @@ gethostname = "0.5"
 csv = "1"
 unicode-normalization = "0.1"
 chrono-tz = "0.10"
+# Gerätelogs der PortalCam (`lixel.zip`): nur das Verzeichnis lesen (Coredumps und ihre Zeit), nichts entpacken.
+zip = { version = "2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

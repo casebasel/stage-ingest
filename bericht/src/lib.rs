@@ -38,6 +38,20 @@ pub struct Angaben<'a> {
     pub projekt: Vec<(String, String)>,
     /// Abschnitt „Clips“: pro Clip Vorschaubilder und Kamerawerte; leer = kein Abschnitt.
     pub clips: Vec<ClipBericht>,
+    /// Scan der PortalCam: Abschnitt „Scan-Prüfung“ mit Ampel; die Freigabe heisst dann „Sicher zum Löschen auf der
+    /// Kamera“ statt „Sicher zum Formatieren“.
+    pub scan: Option<ScanBericht>,
+}
+
+/// Ampel und Messwerte eines Scans (`ingest_kern::scan::Pruefung`), ohne Seriennummer und Benutzerkennung.
+#[derive(Serialize)]
+pub struct ScanBericht {
+    /// `gruen`, `gelb` oder `rot`
+    pub ampel: String,
+    /// (Stufe, Text)
+    pub befunde: Vec<[String; 2]>,
+    /// (Name, Wert)
+    pub werte: Vec<[String; 2]>,
 }
 
 /// Ein Clip im Abschnitt „Clips“.
@@ -50,7 +64,7 @@ pub struct ClipBericht {
 }
 
 #[derive(Serialize)]
-struct Daten {
+struct Daten<'a> {
     karte: String,
     quelle: String,
     version: String,
@@ -64,6 +78,7 @@ struct Daten {
     freigabe: Freigabe,
     ziele: Vec<ZielDaten>,
     dateien: Vec<DateiDaten>,
+    scan: Option<&'a ScanBericht>,
 }
 
 #[derive(Serialize)]
@@ -130,6 +145,7 @@ pub fn pdf(
                 md5: d.pruefsumme.md5_hex().unwrap_or_default(),
             })
             .collect(),
+        scan: angaben.scan.as_ref(),
     };
     let json = serde_json::to_string(&daten).map_err(|e| Fehler::Setzen(e.to_string()))?;
     let mut eingaben = Dict::new();

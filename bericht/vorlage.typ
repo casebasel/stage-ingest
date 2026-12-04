@@ -31,7 +31,11 @@
 #v(10pt)
 #block(stroke: (left: 3pt + if d.freigabe.sicher { ok } else { rot }), inset: (left: 10pt, y: 4pt))[
   #text(14pt, weight: "semibold", fill: if d.freigabe.sicher { ok } else { rot })[
-    #if d.freigabe.sicher [Sicher zum Formatieren] else [Nicht freigegeben · Karte nicht formatieren]
+    #if d.scan != none {
+      if d.freigabe.sicher [Sicher zum Löschen auf der Kamera] else [Nicht freigegeben · Scan auf der Kamera lassen]
+    } else {
+      if d.freigabe.sicher [Sicher zum Formatieren] else [Nicht freigegeben · Karte nicht formatieren]
+    }
   ] \
   #d.freigabe.grund (verlangt: #d.freigabe.mindest_kopien)
   #for h in d.freigabe.hinweise [ \ #text(fill: gold)[#h] ]
@@ -49,6 +53,24 @@
   text(fill: leise)[Prüfsumme], mono(if d.mit_md5 { "XXH3-128 + MD5" } else { "XXH3-128" }),
   text(fill: leise)[Dieser Bericht], [liegt auf Ziel #d.dieses_ziel],
 )
+
+#if d.scan != none [
+  #let farbe = (gruen: ok, gelb: gold, rot: rot).at(d.scan.ampel)
+  #let wort = (gruen: "grün", gelb: "gelb", rot: "rot").at(d.scan.ampel)
+  == Scan-Prüfung
+  #v(4pt)
+  #block(stroke: (left: 3pt + farbe), inset: (left: 10pt, y: 4pt))[
+    #text(11pt, weight: "semibold", fill: farbe)[Ampel #wort]
+    #for b in d.scan.befunde [ \ #text(fill: (gruen: ok, gelb: gold, rot: rot).at(b.at(0)))[#b.at(1)] ]
+  ]
+  #v(4pt)
+  #grid(
+    columns: (auto, 1fr),
+    column-gutter: 14pt,
+    row-gutter: 5pt,
+    ..d.scan.werte.map(((n, w)) => (text(fill: leise)[#n], mono(w))).flatten(),
+  )
+]
 
 == Ziele
 #v(4pt)

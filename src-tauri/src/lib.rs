@@ -11,6 +11,7 @@ mod plates;
 mod projekt;
 mod protokoll;
 mod qr;
+mod scan;
 #[cfg(test)]
 mod simulation;
 mod stage;
@@ -1083,8 +1084,14 @@ fn befunde(auftrag: &KartenAuftrag) -> Vec<Befund> {
         .filter(|z| schreiben.contains(z) && !auftrag.zur_seite.contains(z))
         .cloned()
         .collect();
-    let k =
-        Auftrag { quelle: auftrag.quelle.clone(), ziele: schreiben, mit_md5: auftrag.mit_md5, vorhandene, fortsetzen };
+    let k = Auftrag {
+        quelle: auftrag.quelle.clone(),
+        ziele: schreiben,
+        mit_md5: auftrag.mit_md5,
+        vorhandene,
+        fortsetzen,
+        teile_fortsetzen: false,
+    };
     match kopie::groesse(&auftrag.quelle) {
         Ok(bytes) => vorpruefen::vorpruefen_mit(&k, bytes, &auftrag.zur_seite),
         Err(e) => vec![Befund { stufe: Stufe::Fehler, text: e.to_string() }],
@@ -1404,6 +1411,7 @@ fn einlesen(app: &AppHandle, auftrag: &KartenAuftrag, abbruch: &AtomicBool) -> R
         mit_md5: auftrag.mit_md5,
         projekt: projekt_zeilen(auftrag, umfeld.as_ref()),
         clips: clips_bericht,
+        scan: None,
     };
     let berichte: Vec<Result<PathBuf, String>> = (0..urteile.len())
         .map(|i| {
@@ -1863,6 +1871,7 @@ fn kaskade_ausfuehren(
         mit_md5: true,
         projekt: zusammenfassung.as_ref().map(|z| z.projekt.clone().into_iter().collect()).unwrap_or_default(),
         clips: Vec::new(),
+        scan: None,
     };
     let bericht = ingest_bericht::pdf(&fuer_bericht, &urteile, &kennungen, &freigabe, 1, &b_angaben)
         .map_err(|e| e.to_string())
@@ -3308,6 +3317,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Laufend::default())
+        .manage(scan::Scans::default())
         .manage(arri_abspielen::Offen::default())
         .register_asynchronous_uri_scheme_protocol("arriraw", |ctx, anfrage, antwort| {
             let app = ctx.app_handle().clone();
@@ -3327,13 +3337,24 @@ pub fn run() {
         })
         .on_window_event(|fenster, ereignis| {
             if let WindowEvent::CloseRequested { api, .. } = ereignis {
-                if fenster.state::<Laufend>().aktiv.load(Ordering::SeqCst) {
+                // Auch ein Upload: Er liesse sich zwar fortsetzen, aber nie still abbrechen.
+                if fenster.state::<Laufend>().aktiv.load(Ordering::SeqCst)
+                    || fenster.state::<scan::Scans>().hochladen.load(Ordering::SeqCst)
+                {
                     api.prevent_close();
                     let _ = fenster.emit("ingest://schliessen-gesperrt", ());
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            scan::scans_auf_kamera,
+            scan::scanziele,
+            scan::scan_einlesen,
+            scan::scan_hochladen,
+            scan::scan_hochladen_abbrechen,
+            scan::scan_hochladen_laeuft,
+            scan::scan_bestellen,
+            scan::scans_liste,
             bild_vorschau,
             einlesen_vorschau,
             kopie_aus_kopie,

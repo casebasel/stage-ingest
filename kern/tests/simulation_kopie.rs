@@ -350,6 +350,7 @@ fn simulieren(nr: u64, referenz: bool) -> Vec<String> {
             mit_md5: z.ja(30),
             vorhandene: vec![],
             fortsetzen: vec![],
+            teile_fortsetzen: false,
         };
         match ingest_kern::kopie::kopieren(&auftrag, &AtomicBool::new(false), |_| {}) {
             Err(e) => l.fehler("Kopieren scheitert", e.to_string()),

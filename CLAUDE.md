@@ -6,10 +6,10 @@ Sprache: Deutsch. Stil: direkt, klare Empfehlungen, keine Floskeln.
 
 | Pfad | Inhalt |
 | --- | --- |
-| `kern/` | Rust-Bibliothek ohne Oberfläche: Kopieren, Prüfsummen, Zurücklesen, Geräteerkennung, Freigabe, Vorab-Prüfung, ASC MHL (Tests: `cargo test -p ingest-kern`; MHL gegen die Referenz mit `ASCMHL_DEBUG=<pfad zu ascmhl-debug>`) |
+| `kern/` | Rust-Bibliothek ohne Oberfläche: Kopieren, Prüfsummen, Zurücklesen, Geräteerkennung, Freigabe, Vorab-Prüfung, ASC MHL, Scans der PortalCam (`scan.rs`) und fortsetzbarer Upload (`kaskade.rs`) (Tests: `cargo test -p ingest-kern`; MHL gegen die Referenz mit `ASCMHL_DEBUG=<pfad zu ascmhl-debug>`) |
 | `bericht/` | PDF-Bericht (Typst-Vorlage `vorlage.typ`, Geist eingebettet) |
 | `src-tauri/` | App-Hülle, Befehle und Fortschritts-Ereignisse |
-| `src/` | Oberfläche, Seiten Einlesen · Projekt · Prüfen · Einrichtung (`src/seiten/`). Gestaltung: Kategorie-Standard wie Silverstack / ShotPut Pro / DaVinci Resolve (`PRODUCT.md`, `DESIGN.md`), Farben **Nacht** und **Tag** in `src/stil/stil.css` (Kontraste nach `PRODUCT.md`); Schalter oben rechts und in der Einrichtung, Standard folgt dem System. Vorschau im Browser mit Beispieldaten: `src/vorschau.ts` |
+| `src/` | Oberfläche, Seiten Einlesen · Protokoll · Projekt · Scans · Prüfen · Einrichtung (`src/seiten/`); Scans der PortalCam in `src/scans.tsx` und `src/seiten/Scans.tsx`. Gestaltung: Kategorie-Standard wie Silverstack / ShotPut Pro / DaVinci Resolve (`PRODUCT.md`, `DESIGN.md`), Farben **Nacht** und **Tag** in `src/stil/stil.css` (Kontraste nach `PRODUCT.md`); Schalter oben rechts und in der Einrichtung, Standard folgt dem System. Vorschau im Browser mit Beispieldaten: `src/vorschau.ts` |
 | `docs/` | Konzept, HDRI-Briefing, Lesesicht Plate Assistant, Quellen aus der Stage, Recherche Kopieren/MHL |
 
 **Design:** Das Design System „Filmstudio Stage“ (https://claude.ai/artifact/DLVnnCHU46neKXpxK6adYK, `project/README.md` und `project/tokens.json`, mit dem Artifact-Tool lesen) gilt für alle Stage-Apps; vor jeder UI-Arbeit lesen. Gemeinsame Regeln nur über `stage-system/DESIGN-GEMEINSAM.md`, nie im Artefakt ändern; Abweichungen des Ingest in `DESIGN.md`.
