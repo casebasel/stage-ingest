@@ -261,7 +261,7 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
                       )}
                     </td>
                     <td>
-                      {z?.zustand !== "laeuft" && s.posten.some((p) => p.scan === x.ordner && p.zustand !== "fertig") ? (
+                      {z?.zustand !== "laeuft" && s.posten.some((p) => p.scan === x.ordner) ? (
                         <>
                           <PostenStand p={s.posten.find((p) => p.scan === x.ordner)!} />
                           {(z?.ergebnis?.pruefung ?? best?.pruefung) && (
@@ -297,7 +297,7 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
         )}
       </section>
 
-      {s.posten.some((p) => p.zustand !== "fertig") || s.uploadAktiv ? <UploadBlock /> : null}
+      {s.posten.length > 0 || s.uploadAktiv ? <UploadBlock /> : null}
 
       <section className="block" aria-labelledby="t-scan-ziele">
         <div className="block-kopf">
@@ -510,8 +510,15 @@ function adaText(x: ScanEintrag): { ton: Ton; text: string; titel?: string } {
   const st = STUFE_TEXT[x.auftrag.stufe];
   const e: AdaErgebnis | null = x.ergebnis && "Ok" in x.ergebnis ? x.ergebnis.Ok : null;
   if (x.ergebnis && "Err" in x.ergebnis) return { ton: "fehler", text: "Ergebnis der Ada nicht lesbar", titel: x.ergebnis.Err };
-  if (!e || !x.ergebnisAktuell)
-    return { ton: "leise", text: `Wartet auf die Ada · ${st}, bestellt ${datumZeit(x.auftrag.erstellt)}` };
+  if (!e || !x.ergebnisAktuell) {
+    const h = (Date.now() - new Date(x.auftrag.erstellt).getTime()) / 3_600_000;
+    const seit = h >= 1 ? ` · seit ${zahl(h, 0)} h` : "";
+    return {
+      ton: "leise",
+      text: `Wartet auf die Ada · ${st}, bestellt ${datumZeit(x.auftrag.erstellt)}${seit}`,
+      titel: "Merkdatei liegt auf dem NAS. Die Ada holt den Scan, sobald sie an ist und die Stage ruhig ist; dann erscheint hier ihr Ergebnis.",
+    };
+  }
   const befunde = e.befunde.map((b) => b.text).join(" · ") || undefined;
   if (e.zustand === "laeuft") return { ton: "laeuft", text: `Ada prüft · ${st}` };
   if (e.zustand === "pausiert") return { ton: "leise", text: `Ada wartet auf ruhige Stage · ${st}` };
@@ -739,7 +746,17 @@ function PostenStand({ p }: { p: UploadPosten }) {
         Upload gescheitert
       </Status>
     );
-  return <Status ton="ok">Auf dem NAS, geprüft</Status>;
+  const a = p.ergebnis?.auftrag;
+  return (
+    <>
+      <Status ton="ok">Auf dem NAS, geprüft</Status>
+      <span className="unterzeile">
+        <Status ton="leise" title="Die Ada holt den Scan, sobald sie an ist und die Stage ruhig ist. Ihr Ergebnis steht auf der Seite Scans.">
+          {a ? `Für die Ada vorgemerkt (${STUFE_TEXT[a.stufe]}) · wartet auf die Ada` : "Für die Ada vorgemerkt · Stand auf der Seite Scans"}
+        </Status>
+      </span>
+    </>
+  );
 }
 
 /** Scans mit geprüfter lokaler Kopie, aber ohne Kopie auf dem NAS, in die Upload-Liste (schon dort: nichts). */
@@ -861,7 +878,7 @@ export function UploadBlock() {
     const t = setInterval(() => setTakt((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, []);
-  const offen = s.posten.filter((p) => p.zustand !== "fertig");
+  const offen = s.posten;
   const f = s.hochFortgang;
   const angehalten = s.posten.some((p) => p.zustand === "angehalten" || p.zustand === "unterbrochen");
   return (
