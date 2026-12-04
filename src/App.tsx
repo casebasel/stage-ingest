@@ -158,6 +158,18 @@ function Gerust() {
               </Status>
             </button>
           )}
+          {!scans.hochladenLaeuft &&
+            seite !== "scans" &&
+            scans.posten.some((p) => p.zustand === "wartet" || p.zustand === "unterbrochen") && (
+              <button className="kopf-lauf" onClick={() => setSeite("scans")}>
+                <Status
+                  ton={scans.nasVerbindet ? "laeuft" : "leise"}
+                  title={!scans.nas ? "Kein NAS eingerichtet (Seite Scans)" : "NAS nicht verbunden; der Ingest verbindet sich selbst"}
+                >
+                  {scans.nasVerbindet ? "Verbindet mit dem NAS" : "Upload wartet"}
+                </Status>
+              </button>
+            )}
           {lauf.laeuft && seite !== "einlesen" && lauf.phase !== "nachpruefen" && (
             <button className="kopf-lauf" onClick={() => setSeite("einlesen")}>
               <Status ton="laeuft">

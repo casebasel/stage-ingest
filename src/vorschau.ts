@@ -191,6 +191,14 @@ const antworten: Record<string, (a: Record<string, unknown>) => unknown> = {
     return { scan, ziel: quelle.replace(ZIELE[0], ZIELE[1]), vorher: { art: "neu" }, fertig: true, freigabe: null, urteile: [], entfernt: [], auftrag: null, bericht: null, hinweise: [] };
   },
   scan_hochladen_abbrechen: () => null,
+  // NAS als Upload-Ziel (?nas=kein: nicht eingerichtet und nicht verbunden).
+  nas_suchen: () =>
+    params.get("nas") === "kein" ? [] : [{ pfad: ZIELE[1], adresse: "smb://nas.beispiel/Footage", rest: "Footage", id: "7k3f", name: "NAS · 7K3F" }],
+  nas_pruefen: (a) => ({ pfad: String(a.pfad), adresse: "smb://nas.beispiel/Footage", rest: "Footage", id: "7k3f", name: "NAS · 7K3F" }),
+  nas_verbinden: async () => {
+    await warte(1500);
+    throw "NAS nicht verbunden: Server nicht erreichbar";
+  },
   scan_bestellen: () => null,
   scans_liste: () => [
     {

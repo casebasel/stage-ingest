@@ -8,6 +8,9 @@ import {
   abbrechen as kernAbbrechen,
   aufFortschritt,
   aufHochladen,
+  nasPruefen,
+  nasSuchen,
+  nasVerbinden,
   scanEinlesen,
   scanHochladen,
   scanHochladenAbbrechen,
@@ -15,6 +18,7 @@ import {
   zieleStand,
   zielGeraete,
   type Dreh,
+  type NasAblage,
   type ScanAufKamera,
   type ScanEinlesenErgebnis,
   type Stufe,
@@ -56,24 +60,45 @@ function useScansHalten() {
   const e = useEinstellungen();
   const lauf = useLauf();
 
-  // Ablagen: lokale Platten fürs Einlesen, das NAS (Netzlaufwerk) als Upload-Ziel. Das NAS wird gemerkt, damit es auch
-  // dann als NAS gilt, wenn es unterwegs gerade nicht verbunden ist.
-  const [nasBasis, setNasBasis] = useState<string | null>(() => gemerkt<string | null>("scanNas", null));
-  const [nasErreichbar, setNasErreichbar] = useState(false);
+  // Ablagen: lokale Platten fürs Einlesen, das NAS (Ablage auf einem Netzlaufwerk) als Upload-Ziel. Das NAS wird mit
+  // seiner Adresse gemerkt: Ist es nicht verbunden (unterwegs, nach dem Aufwachen), verbindet sich der Ingest selbst,
+  // sobald ein Upload wartet (Marlon 04.12.2026: „ohne weitere Klicks“). Gefunden wird es unter den Zielen oder auf
+  // jedem eingehängten Netzlaufwerk mit einer Ablage (z. B. im Finder verbunden).
+  const [nas, setNasRoh] = useState<NasAblage | null>(() => gemerkt<NasAblage | null>("scanNasAblage", null));
+  const nasRef = useRef(nas);
+  function setNas(n: NasAblage | null) {
+    nasRef.current = n;
+    setNasRoh(n);
+    merken("scanNasAblage", n);
+  }
+  const [nasErreichbar, setNasErreichbarRoh] = useState(false);
+  const erreichbarRef = useRef(false);
+  const setNasErreichbar = (b: boolean) => {
+    erreichbarRef.current = b;
+    setNasErreichbarRoh(b);
+  };
+  const [nasVerbindet, setNasVerbindet] = useState(false);
+  const [nasFehler, setNasFehler] = useState<string | null>(null);
+  const letzterVersuch = useRef(0);
   const [lokaleBasen, setLokaleBasen] = useState<string[]>([]);
   const [basenZaehler, setBasenZaehler] = useState(0);
   useEffect(() => {
     let aktuell = true;
     zielGeraete(e.ziele)
-      .then((g) => {
+      .then((g) => aktuell && setLokaleBasen(g.filter((x) => x.kennung && x.kennung.art !== "netz").map((x) => x.pfad)))
+      .catch(() => {});
+    nasSuchen(e.ziele)
+      .then((liste) => {
         if (!aktuell) return;
-        const netz = g.find((x) => x.kennung?.art === "netz")?.pfad ?? null;
-        const gemerktesNas = gemerkt<string | null>("scanNas", null);
-        const nas = netz ?? (gemerktesNas && e.ziele.includes(gemerktesNas) ? gemerktesNas : null);
-        if (netz) merken("scanNas", netz);
-        setNasBasis(nas);
-        setNasErreichbar(!!netz);
-        setLokaleBasen(g.filter((x) => x.kennung && x.kennung.art !== "netz" && x.pfad !== nas).map((x) => x.pfad));
+        const g = nasRef.current;
+        const treffer = g
+          ? liste.find((x) => (g.id && x.id === g.id) || x.pfad === g.pfad)
+          : (liste.find((x) => e.ziele.includes(x.pfad)) ?? liste[0]);
+        if (treffer) {
+          setNas({ ...treffer, adresse: treffer.adresse ?? g?.adresse ?? null });
+          setNasErreichbar(true);
+          setNasFehler(null);
+        } else setNasErreichbar(false);
       })
       .catch(() => {});
     return () => {
@@ -84,6 +109,36 @@ function useScansHalten() {
     const t = setInterval(() => setBasenZaehler((n) => n + 1), 30_000);
     return () => clearInterval(t);
   }, []);
+  const nasBasis = nas?.pfad ?? null;
+
+  /** Verbindet das gemerkte NAS. `true`, wenn es danach erreichbar ist. */
+  async function verbinden(): Promise<boolean> {
+    const n = nasRef.current;
+    if (!n?.adresse) return false;
+    letzterVersuch.current = Date.now();
+    setNasVerbindet(true);
+    try {
+      const pfad = await nasVerbinden(n.adresse, n.rest, n.id);
+      setNas({ ...n, pfad });
+      setNasErreichbar(true);
+      setNasFehler(null);
+      return true;
+    } catch (err) {
+      setNasFehler(String(err));
+      return false;
+    } finally {
+      setNasVerbindet(false);
+    }
+  }
+
+  /** NAS-Ablage von Hand wählen (Ordner auf einem verbundenen Netzlaufwerk). */
+  async function nasWaehlen(pfad: string) {
+    const n = await nasPruefen(pfad);
+    setNas(n);
+    setNasErreichbar(true);
+    setNasFehler(null);
+    setTimeout(weiter, 0);
+  }
 
   // ---- Einlesen ----------------------------------------------------------------------------------------------
   const [zeilen, setZeilen] = useState<EinlesenZeile[]>([]);
@@ -163,6 +218,7 @@ function useScansHalten() {
         // Auf das NAS, wenn es nicht schon geprüft dort liegt (z. B. im Studio direkt eingelesen).
         const nasGut = r.urteile.some((u, i) => u.abweichungen.length === 0 && !u.kopierfehler && r.kennungen[i]?.art === "netz");
         const lokal = r.urteile.find((u, i) => u.abweichungen.length === 0 && !u.kopierfehler && r.kennungen[i]?.art !== "netz");
+        // Immer in die Liste, auch wenn das NAS gerade fehlt: Der Upload wartet dann und beginnt von selbst.
         if (wahl.danachHochladen && !nasGut && lokal) hochladen(lokal.ordner, name, wahl.stufe, e.mindestKopien);
       } catch (err) {
         zeileSetzen(name, { zustand: "fehler", fehler: String(err) });
@@ -199,8 +255,6 @@ function useScansHalten() {
   const [hochladenLaeuft, setHochladenLaeuft] = useState(false);
   const laeuftRef = useRef(false);
   const angehaltenRef = useRef(false);
-  const nasRef = useRef(nasBasis);
-  nasRef.current = nasBasis;
 
   useEffect(() => {
     const weg = aufHochladen((f) =>
@@ -253,12 +307,20 @@ function useScansHalten() {
       (x) => x.zustand === "wartet" || (x.zustand === "unterbrochen" && (x.naechster ?? 0) <= jetzt),
     );
     if (!p) return;
+    // NAS nicht verbunden: selbst verbinden (höchstens alle 2 min), sonst warten.
+    if (!erreichbarRef.current) {
+      if (Date.now() - letzterVersuch.current < 120_000) return;
+      laeuftRef.current = true;
+      const ok = await verbinden();
+      laeuftRef.current = false;
+      if (!ok) return;
+    }
     laeuftRef.current = true;
     angehaltenRef.current = false;
     setHochladenLaeuft(true);
     postenSetzen(p.quelle, { zustand: "laeuft", fehler: undefined, naechster: undefined });
     try {
-      const r = await scanHochladen(p.quelle, nasRef.current, p.stufe, p.mindestKopien);
+      const r = await scanHochladen(p.quelle, nasRef.current!.pfad, p.stufe, p.mindestKopien);
       if (r.fertig) postenSetzen(p.quelle, { zustand: "fertig", ergebnis: r });
       else if (r.entfernt.length)
         // Falsch angekommene Dateien sind entfernt: gleich nochmals, nur sie werden neu übertragen.
@@ -274,7 +336,11 @@ function useScansHalten() {
       if (angehaltenRef.current) postenSetzen(p.quelle, { zustand: "angehalten", fehler: undefined });
       else if (/existiert schon|keine geprüfte Kopie|Drehstruktur|Zusammenfassung|derselben Platte/.test(text))
         postenSetzen(p.quelle, { zustand: "fehler", fehler: text });
-      else postenSetzen(p.quelle, { zustand: "unterbrochen", fehler: text, naechster: Date.now() + WIEDER_MS });
+      else {
+        // Netz weg: beim nächsten Versuch zuerst neu verbinden.
+        if (/nicht erreichbar|No such file|Input\/output|Eingabe-\/Ausgabe|os error (5|6|53|64|67)\b/.test(text)) setNasErreichbar(false);
+        postenSetzen(p.quelle, { zustand: "unterbrochen", fehler: text, naechster: Date.now() + WIEDER_MS });
+      }
     }
     laeuftRef.current = false;
     setHochladenLaeuft(false);
@@ -316,8 +382,16 @@ function useScansHalten() {
   }
 
   return {
+    nas,
     nasBasis,
     nasErreichbar,
+    nasVerbindet,
+    nasFehler,
+    nasWaehlen,
+    nasVerbinden: () => {
+      letzterVersuch.current = 0;
+      return verbinden().then((ok) => (ok && setTimeout(weiter, 0), ok));
+    },
     lokaleBasen,
     basenNeuLaden: () => setBasenZaehler((n) => n + 1),
     zeilen,

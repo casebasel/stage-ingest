@@ -481,3 +481,9 @@ export type KartenAuftragDaten = {
   wenigerKopienBestaetigt?: boolean;
   projektAngaben?: { firma?: string | null; regie?: string | null; dop?: string | null } | null;
 };
+
+/** Ablage auf einem Netzlaufwerk (NAS) als Upload-Ziel der Scans, mit Adresse zum erneuten Verbinden. */
+export type NasAblage = { pfad: string; adresse: string | null; rest: string; id: string | null; name: string };
+export const nasSuchen = (basen: string[]) => invoke<NasAblage[]>("nas_suchen", { basen });
+export const nasPruefen = (pfad: string) => invoke<NasAblage>("nas_pruefen", { pfad });
+export const nasVerbinden = (adresse: string, rest: string, id: string | null) => invoke<string>("nas_verbinden", { adresse, rest, id });

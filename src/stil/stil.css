@@ -2862,12 +2862,20 @@ th.finder-name .finder-kopf {
 .tabelle td .knopf-klein + .knopf-klein {
   margin-left: 6px;
 }
-.pruefen .gesamt {
+.block > .gesamt {
   margin: 12px;
 }
 .spalte-ampel {
   min-width: 220px;
 }
 .ohne-umbruch {
+  white-space: nowrap;
+}
+/* Lange Einlese-Ansichten (PortalCam mit Upload) scrollen; Blöcke nie stauchen. */
+.auftrag > .block,
+.auftrag > .gesamt {
+  flex-shrink: 0;
+}
+.kopf-lauf .status {
   white-space: nowrap;
 }

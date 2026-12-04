@@ -213,6 +213,91 @@ fn auftrag_sicherstellen(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Das NAS als Upload-Ziel (Marlon 04.12.2026: „ohne weitere Klicks automatisch im Hintergrund auf den NAS“)
+
+/// Eine Ablage auf einem Netzlaufwerk: wo sie jetzt liegt und wie man sich später wieder verbindet.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NasAblage {
+    pfad: PathBuf,
+    /// `smb://server/Freigabe` (Mac) bzw. `\\server\Freigabe` (Windows), ohne Benutzer; zum erneuten Verbinden.
+    adresse: Option<String>,
+    /// Ordner der Ablage in der Freigabe (`ingest`), mit `/`.
+    rest: String,
+    /// ID aus der Merkdatei der Ablage: nach dem Verbinden muss dieselbe Ablage da sein.
+    id: Option<String>,
+    name: String,
+}
+
+fn nas_ablage(pfad: &Path) -> Option<NasAblage> {
+    if geraet::kennung_schnell(pfad).ok()?.art != Art::Netz {
+        return None;
+    }
+    let a = ingest_kern::ablage::lesen(pfad);
+    let freigabe = geraet::netzfreigabe(pfad);
+    let rest = freigabe
+        .as_ref()
+        .and_then(|(_, punkt)| pfad.strip_prefix(punkt).ok())
+        .map(|r| r.components().map(|k| k.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+        .unwrap_or_default();
+    Some(NasAblage {
+        pfad: pfad.to_path_buf(),
+        adresse: freigabe.map(|(a, _)| a),
+        rest,
+        id: a.as_ref().map(|a| a.id.clone()),
+        name: a.map(|a| a.name).unwrap_or_else(|| ordnername(pfad)),
+    })
+}
+
+/// Ablagen auf verbundenen Netzlaufwerken (unter den Zielen und überall eingehängt), z. B. `Footage/ingest` auf dem NAS.
+#[tauri::command]
+pub(crate) async fn nas_suchen(basen: Vec<PathBuf>) -> Vec<NasAblage> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut gesehen = std::collections::BTreeSet::new();
+        basen
+            .into_iter()
+            .filter(|b| b.is_dir())
+            .chain(ingest_kern::ablage::finden())
+            .filter(|p| gesehen.insert(p.clone()))
+            .filter_map(|p| nas_ablage(&p))
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Ein von Hand gewählter Ordner als NAS-Ablage: muss auf einem Netzlaufwerk liegen.
+#[tauri::command]
+pub(crate) async fn nas_pruefen(pfad: PathBuf) -> Result<NasAblage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        nas_ablage(&pfad).ok_or_else(|| format!("{} liegt nicht auf einem Netzlaufwerk (NAS).", pfad.display()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Verbindet das gemerkte NAS (wie im Finder, mit dem gespeicherten Passwort) und gibt den Pfad der Ablage zurück.
+/// Prüft, dass dort dieselbe Ablage liegt (ID der Merkdatei).
+#[tauri::command]
+pub(crate) async fn nas_verbinden(adresse: String, rest: String, id: Option<String>) -> Result<PathBuf, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let punkt = geraet::netzfreigabe_verbinden(&adresse)?;
+        let pfad = rest.split('/').filter(|t| !t.is_empty()).fold(punkt, |p, t| p.join(t));
+        if !pfad.is_dir() {
+            return Err(format!("{adresse} verbunden, aber {} fehlt", pfad.display()));
+        }
+        match (&id, ingest_kern::ablage::lesen(&pfad)) {
+            (Some(soll), Some(ist)) if &ist.id != soll => {
+                Err(format!("Unter {} liegt eine andere Ablage ({})", pfad.display(), ist.name))
+            }
+            _ => Ok(pfad),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Auf der Kamera
 
 /// Eine Kopie eines Scans auf einer Ablage.
@@ -568,6 +653,9 @@ fn hochladen(
     if !nas_basis.is_dir() {
         return Err(format!("NAS nicht erreichbar: {}", nas_basis.display()));
     }
+    // Wie beim Einlesen: Die Ablage bekommt ihre Merkdatei (feste ID), falls sie fehlt.
+    ingest_kern::ablage::sicherstellen(nas_basis, crate::plate::ulid_aehnlich)
+        .map_err(|e| format!("{}: Merkdatei der Ablage nicht angelegt: {e}", nas_basis.display()))?;
     let ziel = nas_basis.join(&rel);
     let version = app.package_info().version.to_string();
     let k_quelle = geraet::kennung(quelle).map_err(|e| format!("{}: {e}", quelle.display()))?;

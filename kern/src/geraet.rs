@@ -34,6 +34,28 @@ pub struct Kennung {
     pub beschreibung: String,
 }
 
+/// Netzfreigabe hinter `pfad` (SMB): Adresse zum Verbinden (`smb://server/Freigabe` am Mac, `\\server\Freigabe` unter
+/// Windows, ohne Benutzer) und der Einhängepunkt. `None` für lokale Platten. Damit merkt sich der Ingest das NAS und
+/// verbindet sich später selbst ([`netzfreigabe_verbinden`]).
+pub fn netzfreigabe(pfad: &Path) -> Option<(String, std::path::PathBuf)> {
+    plattform::netzfreigabe(pfad)
+}
+
+/// Verbindet die Netzfreigabe `adresse` (aus [`netzfreigabe`]) mit den gespeicherten Zugangsdaten des Systems (Mac:
+/// Schlüsselbund wie im Finder; Windows: Anmeldeinformationen). Gibt den Einhängepunkt zurück.
+pub fn netzfreigabe_verbinden(adresse: &str) -> Result<std::path::PathBuf, String> {
+    plattform::netzfreigabe_verbinden(adresse)
+}
+
+/// `//benutzer@server/Freigabe` (macOS `f_mntfromname`) → `smb://server/Freigabe`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn smb_adresse(von: &str) -> Option<String> {
+    let rest = von.strip_prefix("//")?;
+    let (wer, freigabe) = rest.split_once('/')?;
+    let server = wer.rsplit('@').next()?;
+    (!server.is_empty() && !freigabe.is_empty()).then(|| format!("smb://{server}/{freigabe}"))
+}
+
 /// Bestimmt die Kennung des Geräts, auf dem `pfad` liegt. `pfad` muss existieren.
 pub fn kennung(pfad: &Path) -> std::io::Result<Kennung> {
     plattform::kennung(pfad)
@@ -190,6 +212,34 @@ mod plattform {
             }),
             None => volume(pfad, "Platte nicht bestimmbar"),
         }
+    }
+
+    pub fn netzfreigabe(pfad: &Path) -> Option<(String, std::path::PathBuf)> {
+        let (typ, von, auf) = statfs(pfad).ok()?;
+        if typ != "smbfs" {
+            return None;
+        }
+        Some((smb_adresse(&von)?, std::path::PathBuf::from(auf)))
+    }
+
+    /// `mount volume` über AppleScript: nimmt das Passwort aus dem Schlüsselbund (wie der Finder), fragt sonst einmal.
+    pub fn netzfreigabe_verbinden(adresse: &str) -> Result<std::path::PathBuf, String> {
+        if !adresse.starts_with("smb://") || adresse.contains('"') || adresse.contains('\\') {
+            return Err(format!("Keine SMB-Adresse: {adresse}"));
+        }
+        let aus = Command::new("/usr/bin/osascript")
+            .args(["-e", &format!("mount volume \"{adresse}\"")])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !aus.status.success() {
+            return Err(format!("NAS nicht verbunden: {}", String::from_utf8_lossy(&aus.stderr).trim()));
+        }
+        std::fs::read_dir("/Volumes")
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .find(|v| netzfreigabe(v).is_some_and(|(a, _)| a.eq_ignore_ascii_case(adresse)))
+            .ok_or_else(|| format!("{adresse} verbunden, aber nicht unter /Volumes gefunden"))
     }
 
     fn statfs(pfad: &Path) -> std::io::Result<(String, String, String)> {
@@ -388,6 +438,53 @@ mod plattform {
         (ok != 0 && !n.trim().is_empty()).then_some(n)
     }
 
+    pub fn netzfreigabe(pfad: &Path) -> Option<(String, std::path::PathBuf)> {
+        let voll = std::fs::canonicalize(pfad).ok()?;
+        let text = voll.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        if let Some(unc) = text.strip_prefix(r"UNC\") {
+            let mut teile = unc.split('\\');
+            let (server, freigabe) = (teile.next()?, teile.next()?);
+            let a = format!(r"\\{server}\{freigabe}");
+            return Some((a.clone(), std::path::PathBuf::from(a)));
+        }
+        let mut wurzel = [0u16; 261];
+        let p = breit(voll.as_os_str());
+        // SAFETY: Puffer mit angegebener Länge.
+        if unsafe { GetVolumePathNameW(p.as_ptr(), wurzel.as_mut_ptr(), wurzel.len() as u32) } == 0 {
+            return None;
+        }
+        let wurzel = aus_breit(&wurzel).trim_start_matches(r"\\?\").to_owned();
+        let w = breit(std::ffi::OsStr::new(&wurzel));
+        // SAFETY: nullterminierter Pfad.
+        if unsafe { GetDriveTypeW(w.as_ptr()) } != DRIVE_REMOTE {
+            return None;
+        }
+        let laufwerk = breit(std::ffi::OsStr::new(wurzel.trim_end_matches('\\')));
+        let mut ziel = [0u16; 512];
+        let mut laenge = ziel.len() as u32;
+        // SAFETY: Puffer und Längenangabe passen zusammen.
+        if unsafe { WNetGetConnectionW(laufwerk.as_ptr(), ziel.as_mut_ptr(), &mut laenge) } != 0 {
+            return None;
+        }
+        Some((aus_breit(&ziel), std::path::PathBuf::from(wurzel)))
+    }
+
+    /// `net use \\server\Freigabe` mit den gespeicherten Anmeldeinformationen; der UNC-Pfad ist danach erreichbar.
+    pub fn netzfreigabe_verbinden(adresse: &str) -> Result<std::path::PathBuf, String> {
+        if !adresse.starts_with(r"\\") || adresse.contains('"') {
+            return Err(format!("Keine Netzfreigabe: {adresse}"));
+        }
+        let mut c = std::process::Command::new("net");
+        c.args(["use", adresse]);
+        let _ = crate::ohne_fenster(&mut c).output();
+        let p = std::path::PathBuf::from(adresse);
+        if p.is_dir() {
+            Ok(p)
+        } else {
+            Err(format!("NAS nicht verbunden: {adresse} nicht erreichbar"))
+        }
+    }
+
     pub fn kennung(pfad: &Path) -> std::io::Result<Kennung> {
         let voll = std::fs::canonicalize(pfad)?;
         let text = voll.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
@@ -467,6 +564,14 @@ mod plattform {
     pub fn kennung(pfad: &Path) -> std::io::Result<Kennung> {
         volume(pfad, "Linux: nur Volume")
     }
+
+    pub fn netzfreigabe(_pfad: &Path) -> Option<(String, std::path::PathBuf)> {
+        None
+    }
+
+    pub fn netzfreigabe_verbinden(_adresse: &str) -> Result<std::path::PathBuf, String> {
+        Err("Automatisch verbinden gibt es nur am Mac und unter Windows".into())
+    }
 }
 
 #[cfg(test)]
@@ -476,6 +581,9 @@ mod tests {
     #[test]
     fn netz_kennung_ohne_benutzer_und_freigabe() {
         assert_eq!(netz("//marlon@NAS.local/Footage", "x").wert, "netz:nas.local");
+        assert_eq!(smb_adresse("//marlon@NAS.local/Footage").as_deref(), Some("smb://NAS.local/Footage"));
+        assert_eq!(smb_adresse("//nas/Footage").as_deref(), Some("smb://nas/Footage"));
+        assert_eq!(smb_adresse("/dev/disk4s1"), None);
         assert_eq!(netz_text("truenas", "//marlon@truenas/Footage"), "Netzlaufwerk truenas · Footage");
         assert_eq!(netz_text("truenas", r"\\TRUENAS\Footage\ingest"), "Netzlaufwerk truenas · Footage");
         assert_eq!(netz(r"\\NAS.local\Footage", "x").wert, "netz:nas.local");

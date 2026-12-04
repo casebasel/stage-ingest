@@ -2,9 +2,9 @@
 // (Vorschlag nach Datum), Einlesen auf die lokalen Platten, danach Upload aufs NAS im Hintergrund. Auf der Seite Scans:
 // alle Scans der Ablagen mit Kopien, Freigabe, Ampel, Upload und dem Ergebnis der Ada; Nachbestellen von SLAM und voll.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { CloudUpload, FileText, Pause, Play, RefreshCw, ScanLine } from "lucide-react";
+import { CloudUpload, FileText, FolderOpen, Pause, Play, PlugZap, RefreshCw, ScanLine } from "lucide-react";
 import {
   bytesText,
   scanBestellen,
@@ -78,6 +78,10 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
   const [danachHochladen, setDanachHochladen] = useState<boolean>(() => gemerkt("scanDanachHochladen", true));
   const [stufe, setStufe] = useState<Stufe>(() => gemerkt<Stufe>("scanStufe", "import"));
   useEffect(() => merken("scanDanachHochladen", danachHochladen), [danachHochladen]);
+  // Eingeschaltet: was schon auf der SSD liegt, gleich nachholen.
+  useEffect(() => {
+    if (danachHochladen && liste) fehlendeHochladen(s, liste);
+  }, [danachHochladen]);
   useEffect(() => merken("scanStufe", stufe), [stufe]);
 
   const drehs = drehsVon(konto.drehs, lauf.paProjekt);
@@ -93,9 +97,13 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
         // Neue Scans vorwählen, schon eingelesene nicht; Drehort nach Datum vorschlagen (nur wo noch nichts gewählt).
         setGewaehlt(new Set(l.filter((x) => x.kopien.length === 0).map((x) => x.ordner)));
         setWahl((w) => Object.fromEntries(l.map((x) => [x.ordner, w[x.ordner] ?? vorschlag(x.datum, drehs)])));
+        // Schon auf der SSD, aber noch nicht auf dem NAS: ohne Klick in die Upload-Liste (Marlon 04.12.2026).
+        if (danachHochladenRef.current) fehlendeHochladen(s, l);
       })
       .catch((err) => setFehler(String(err)));
   };
+  const danachHochladenRef = useRef(danachHochladen);
+  danachHochladenRef.current = danachHochladen;
   const vorher = useRef(s.einlesenLaeuft);
   useEffect(() => {
     // Nach dem Einlesen neu lesen (Stand der Kopien); nicht während es läuft.
@@ -137,7 +145,7 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
 
   function starten() {
     const posten = auswahl.map((scan) => ({ scan, dreh: drehVon(scan)! }));
-    s.einlesen(posten, { stufe, danachHochladen: danachHochladen && !!s.nasBasis, zurSeite });
+    s.einlesen(posten, { stufe, danachHochladen, zurSeite });
   }
 
   const zeileVon = (ordner: string) => s.zeilen.find((z) => z.scan === ordner);
@@ -253,7 +261,16 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
                       )}
                     </td>
                     <td>
-                      {z ? (
+                      {z?.zustand !== "laeuft" && s.posten.some((p) => p.scan === x.ordner && p.zustand !== "fertig") ? (
+                        <>
+                          <PostenStand p={s.posten.find((p) => p.scan === x.ordner)!} />
+                          {(z?.ergebnis?.pruefung ?? best?.pruefung) && (
+                            <span className="unterzeile">
+                              <AmpelZeile p={(z?.ergebnis?.pruefung ?? best?.pruefung)!} />
+                            </span>
+                          )}
+                        </>
+                      ) : z ? (
                         <EinlesenStand z={z} zurSeite={(ziel) => setZurSeite([...zurSeite, ziel])} />
                       ) : best ? (
                         <>
@@ -280,6 +297,8 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
         )}
       </section>
 
+      {s.posten.some((p) => p.zustand !== "fertig") || s.hochladenLaeuft ? <UploadBlock /> : null}
+
       <section className="block" aria-labelledby="t-scan-ziele">
         <div className="block-kopf">
           <h2 id="t-scan-ziele">Ziele</h2>
@@ -302,27 +321,7 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
                 </td>
               </tr>
             ))}
-            {s.nasBasis ? (
-              <tr>
-                <td className="zelle-pfad">
-                  NAS
-                  <span className="unterzeile">
-                    <Pfad pfad={s.nasBasis} />
-                  </span>
-                </td>
-                <td>
-                  <Status ton={s.nasErreichbar ? "ok" : "leise"}>
-                    {s.nasErreichbar ? "NAS · Upload danach im Hintergrund" : "NAS nicht verbunden · Upload wartet, bis es da ist"}
-                  </Status>
-                </td>
-              </tr>
-            ) : (
-              <tr>
-                <td colSpan={2} className="leise">
-                  Kein NAS unter den Zielen: Der Scan bleibt auf den lokalen Platten, bis eines dazukommt.
-                </td>
-              </tr>
-            )}
+            <NasZeile />
             {s.lokaleBasen.length === 0 && (
               <tr>
                 <td colSpan={2}>
@@ -338,10 +337,9 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
               type="checkbox"
               role="switch"
               checked={danachHochladen}
-              disabled={!s.nasBasis}
               onChange={(ev) => setDanachHochladen(ev.target.checked)}
             />
-            <span>Danach aufs NAS hochladen</span>
+            <span>Danach automatisch aufs NAS hochladen</span>
           </label>
           <label className="eingabe-gruppe">
             <span>Auf der Ada</span>
@@ -424,7 +422,7 @@ function EinlesenStand({ z, zurSeite }: { z: import("../scans").EinlesenZeile; z
           ? "Sicher zum Löschen auf der Kamera"
           : r.pruefung.ampel === "rot"
             ? "Nicht freigegeben · Scan auf der Kamera lassen"
-            : `Geprüft · ${r.freigabe.unabhaengige_kopien} von ${r.freigabe.mindest_kopien} Kopien, NAS folgt`}
+            : `Geprüft · ${r.freigabe.unabhaengige_kopien} von ${r.freigabe.mindest_kopien} Kopien`}
       </Status>
       <span className="unterzeile">
         <AmpelZeile p={r.pruefung} />
@@ -545,6 +543,13 @@ export function ScansSeite() {
       .then((l) => {
         setListe(l);
         setMeldung(null);
+        // Auf der SSD, nicht auf dem NAS: ohne Klick in die Upload-Liste (wie nach dem Einlesen).
+        if (gemerkt("scanDanachHochladen", true))
+          for (const x of l) {
+            const lokal = x.kopien.find((k) => !k.netz);
+            if (!lokal || x.kopien.some((k) => k.netz) || s.posten.some((p) => p.scan === x.scan)) continue;
+            s.hochladen(lokal.pfad, x.scan, gemerkt<Stufe>("scanStufe", "import"), x.zusammenfassung?.mindestKopien ?? 2);
+          }
       })
       .catch((err) => setMeldung(String(err)))
       .finally(() => {
@@ -700,7 +705,18 @@ function PostenStand({ p }: { p: UploadPosten }) {
       </Status>
     );
   }
-  if (p.zustand === "wartet") return <Status ton="leise">Wartet auf den Upload</Status>;
+  if (p.zustand === "wartet")
+    return !s.nas ? (
+      <Status ton="warn">Upload wartet: kein NAS eingerichtet</Status>
+    ) : s.nasVerbindet ? (
+      <Status ton="laeuft">Verbindet mit dem NAS …</Status>
+    ) : !s.nasErreichbar ? (
+      <Status ton="leise" title={s.nasFehler ?? undefined}>
+        Upload wartet auf das NAS
+      </Status>
+    ) : (
+      <Status ton="leise">Upload als Nächstes</Status>
+    );
   if (p.zustand === "angehalten") return <Status ton="leise">Angehalten</Status>;
   if (p.zustand === "unterbrochen") {
     const rest = p.naechster ? Math.max(0, Math.round((p.naechster - Date.now()) / 1000)) : 0;
@@ -719,8 +735,81 @@ function PostenStand({ p }: { p: UploadPosten }) {
   return <Status ton="ok">Auf dem NAS, geprüft</Status>;
 }
 
+/** Scans mit geprüfter lokaler Kopie, aber ohne Kopie auf dem NAS, in die Upload-Liste (schon dort: nichts). */
+function fehlendeHochladen(s: ReturnType<typeof useScans>, liste: ScanAufKamera[]) {
+  for (const x of liste) {
+    const lokal = x.kopien.find((k) => !k.netz && k.zusammenfassung);
+    if (!lokal || x.kopien.some((k) => k.netz) || s.posten.some((p) => p.scan === x.ordner)) continue;
+    s.hochladen(lokal.pfad, x.ordner, gemerkt<Stufe>("scanStufe", "import"), lokal.zusammenfassung?.mindestKopien ?? 2);
+  }
+}
+
+/** Das NAS als Upload-Ziel: verbunden, gemerkt (verbindet sich selbst) oder noch nicht eingerichtet. */
+function NasZeile() {
+  const s = useScans();
+  const [fehler, setFehler] = useState<string | null>(null);
+  async function waehlen() {
+    const pfad = await open({ directory: true, title: "Ablage auf dem NAS wählen (z. B. Footage/ingest)" });
+    if (typeof pfad !== "string") return;
+    setFehler(null);
+    s.nasWaehlen(pfad).catch((err) => setFehler(String(err)));
+  }
+  return (
+    <tr>
+      <td className="zelle-pfad">
+        NAS{s.nas ? ` · ${s.nas.name}` : ""}
+        {s.nas && (
+          <span className="unterzeile">
+            <Pfad pfad={s.nas.pfad} />
+          </span>
+        )}
+      </td>
+      <td>
+        {!s.nas ? (
+          <>
+            <Status ton="warn">Kein NAS eingerichtet: Scans warten auf der SSD</Status>
+            <span className="unterzeile">
+              Einmal im Finder mit der Freigabe des NAS verbinden (⌘K); der Ingest findet die Ablage selbst und verbindet sich danach von
+              allein.
+            </span>
+            <span className="unterzeile">
+              <button className="knopf knopf-klein" onClick={waehlen}>
+                <FolderOpen size={14} strokeWidth={2} aria-hidden /> Ablage auf dem NAS wählen …
+              </button>
+            </span>
+          </>
+        ) : s.nasErreichbar ? (
+          <Status ton="ok">Verbunden · Upload startet nach dem Einlesen von selbst</Status>
+        ) : s.nasVerbindet ? (
+          <Status ton="laeuft">Verbindet mit dem NAS …</Status>
+        ) : (
+          <>
+            <Status ton="leise" title={s.nasFehler ?? undefined}>
+              Nicht verbunden · der Ingest verbindet sich selbst, sobald ein Upload wartet
+            </Status>
+            <span className="unterzeile">
+              {s.nasFehler && <span className="leise">{s.nasFehler} · </span>}
+              <button className="knopf knopf-klein" onClick={() => s.nasVerbinden()} disabled={!s.nas.adresse}>
+                <PlugZap size={14} strokeWidth={2} aria-hidden /> Jetzt verbinden
+              </button>
+              <button className="knopf knopf-klein" onClick={waehlen}>
+                <FolderOpen size={14} strokeWidth={2} aria-hidden /> Andere Ablage …
+              </button>
+            </span>
+          </>
+        )}
+        {fehler && (
+          <span className="unterzeile">
+            <Status ton="fehler">{fehler}</Status>
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
 /** Laufender Upload mit Fortschritt, darunter die Warteschlange. */
-function UploadBlock() {
+export function UploadBlock() {
   const s = useScans();
   const [, setTakt] = useState(0);
   useEffect(() => {
@@ -737,10 +826,14 @@ function UploadBlock() {
     <section className="block" aria-labelledby="t-upload">
       <div className="block-kopf">
         <h2 id="t-upload">Upload aufs NAS</h2>
-        {s.nasBasis ? (
-          <Status ton={s.nasErreichbar ? "ok" : "leise"}>{s.nasErreichbar ? "NAS verbunden" : "NAS nicht verbunden"}</Status>
+        {!s.nas ? (
+          <Status ton="warn">Kein NAS eingerichtet</Status>
+        ) : s.nasVerbindet ? (
+          <Status ton="laeuft">Verbindet mit dem NAS …</Status>
         ) : (
-          <Status ton="leise">Kein NAS unter den Zielen</Status>
+          <Status ton={s.nasErreichbar ? "ok" : "leise"} title={s.nasFehler ?? undefined}>
+            {s.nasErreichbar ? `NAS verbunden · ${s.nas.name}` : "NAS nicht verbunden · verbindet sich selbst"}
+          </Status>
         )}
         {s.hochladenLaeuft ? (
           <button className="knopf knopf-klein" onClick={s.hochladenAnhalten}>
@@ -748,7 +841,7 @@ function UploadBlock() {
           </button>
         ) : (
           angehalten && (
-            <button className="knopf knopf-klein" onClick={s.hochladenFortsetzen} disabled={!s.nasErreichbar}>
+            <button className="knopf knopf-klein" onClick={s.hochladenFortsetzen}>
               <Play size={14} strokeWidth={2} aria-hidden /> Fortsetzen
             </button>
           )
