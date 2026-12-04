@@ -35,8 +35,8 @@ pub const ENDUNG: &str = "_scan.json";
 pub const AUFTRAG_ENDUNG: &str = ".scan-auftrag.json";
 /// Ergebnis der Ada, neben dem Scanordner (`11_SCAN/<Scanordner>.scan-ergebnis.json`); schreibt nur die Ada.
 pub const ERGEBNIS_ENDUNG: &str = ".scan-ergebnis.json";
-/// Ausgabe der Ada (LCC-Modell, Export, Log) neben dem Scanordner; gehört gaussian-splat-remote, der Ingest fasst
-/// ihn nie an.
+/// Früher geplante Ausgabe der Ada neben dem Scanordner; seit dem neuen Grundbild (Marlon 04.12.2026) liegt der Export
+/// im Projekt unter `10_SCANS/<Drehordner>/<Scan>`. Ordner mit dieser Endung gelten trotzdem nie als Scan.
 pub const LCC_ENDUNG: &str = "_LCC";
 pub const FORMAT: u32 = 1;
 
@@ -578,7 +578,9 @@ pub fn atomar_schreiben(pfad: &Path, inhalt: &[u8]) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------------------------------------------
 // Merkdatei für die Ada und Ergebnis der Ada (Systemkarte SCHNITTSTELLEN „Scans der PortalCam“)
 
-/// Gewünschte Stufe auf der Ada: `import` (lokale Kopie, Datenleser, Import in LCC Studio), `slam`, `voll`.
+/// Gewünschte Stufe auf der Ada: `import` (prüfen, LCC-Projekt in bester Qualität anlegen, nicht rechnen), `voll`
+/// (rechnen, Export ins Projekt). `slam` ist gestrichen (Marlon 04.12.2026: LCC rechnet SLAM nicht getrennt), bleibt
+/// aber lesbar und gilt wie `voll`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Stufe {
@@ -692,7 +694,7 @@ pub struct Ergebnis {
     pub lcc_version: Option<String>,
     #[serde(default)]
     pub lcc_getestet: Option<bool>,
-    /// Ausgabe relativ zu `11_SCAN` (`<Scanordner>_LCC`).
+    /// Export nach „voll“, relativ zum Projektordner: `10_SCANS/<drehordner>/<Scanordner>` (bei „import“ leer).
     #[serde(default)]
     pub ausgabe: Option<String>,
     #[serde(default)]

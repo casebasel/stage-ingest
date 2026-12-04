@@ -51,9 +51,15 @@ export type UploadPosten = {
 };
 export type Fortgang = { scan: string; phase: "kopieren" | "pruefen"; bytes: number; gesamt: number; beginn: number; datei: string | null };
 
-/** Reihenfolge der Stufen auf der Ada: nie eine niedrigere bestellen. */
-export const STUFEN: Stufe[] = ["import", "slam", "voll"];
-const hoeher = (a: Stufe, b: Stufe) => (STUFEN.indexOf(a) > STUFEN.indexOf(b) ? a : b);
+/** Reihenfolge der Stufen auf der Ada: nie eine niedrigere bestellen. „slam“ bleibt nur lesbar (alte Merkdateien). */
+const REIHENFOLGE: Stufe[] = ["import", "slam", "voll"];
+/** Angeboten werden nur Import (LCC-Projekt anlegen, nicht rechnen) und Voll (rechnen); SLAM lässt sich in LCC nicht
+ *  getrennt rechnen (Marlon 04.12.2026). */
+export const STUFEN: Stufe[] = ["import", "voll"];
+export const stufeIndex = (s: Stufe) => REIHENFOLGE.indexOf(s);
+/** Gemerkte Wahl aus älteren Fassungen: „slam“ gilt als „voll“. */
+export const angeboten = (s: Stufe): Stufe => (s === "slam" ? "voll" : s);
+const hoeher = (a: Stufe, b: Stufe) => (stufeIndex(a) > stufeIndex(b) ? a : b);
 
 /** Nach einem Netzfehler setzt der Upload so lange später von selbst fort. */
 const WIEDER_MS = 60_000;

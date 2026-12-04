@@ -406,6 +406,8 @@ export type AdaErgebnis = {
   ampel?: "gruen" | "gelb" | "rot" | "ungetestet" | "unbekannt" | null;
   befunde: ScanBefund[];
   lccVersion?: string | null;
+  /** Export nach „voll“, relativ zum Projektordner: `10_SCANS/<drehordner>/<Scan>`. */
+  ausgabe?: string | null;
   aktualisiert?: string | null;
   fertig?: string | null;
 };

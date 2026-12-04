@@ -22,10 +22,11 @@ import {
 import { gemerkt, merken, useEinstellungen } from "../einstellungen";
 import { drehsVon, useKonto, type DrehKurz } from "../konto";
 import { useLauf, type Quelle } from "../lauf";
-import { STUFEN, useScans, type Fortgang, type UploadPosten } from "../scans";
+import { STUFEN, angeboten, stufeIndex, useScans, type Fortgang, type UploadPosten } from "../scans";
 import { Pfad, Status, dauerText, datumZeit, kurz, name, zahl, type Ton } from "../teile";
 
-const STUFE_TEXT: Record<Stufe, string> = { import: "Import", slam: "SLAM", voll: "Volle Berechnung" };
+const STUFE_TEXT: Record<Stufe, string> = { import: "Import (LCC-Projekt, nicht rechnen)", slam: "Volle Berechnung", voll: "Volle Berechnung" };
+const STUFE_KURZ: Record<Stufe, string> = { import: "Import", slam: "Voll", voll: "Voll" };
 const AMPEL: Record<Ampel, { ton: Ton; wort: string }> = {
   gruen: { ton: "ok", wort: "grün" },
   gelb: { ton: "warn", wort: "gelb" },
@@ -76,7 +77,7 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
   const [wahl, setWahl] = useState<Record<string, string>>({});
   const [zurSeite, setZurSeite] = useState<string[]>([]);
   const [danachHochladen, setDanachHochladen] = useState<boolean>(() => gemerkt("scanDanachHochladen", true));
-  const [stufe, setStufe] = useState<Stufe>(() => gemerkt<Stufe>("scanStufe", "import"));
+  const [stufe, setStufe] = useState<Stufe>(() => angeboten(angeboten(gemerkt<Stufe>("scanStufe", "import"))));
   useEffect(() => merken("scanDanachHochladen", danachHochladen), [danachHochladen]);
   // Eingeschaltet: was schon auf der SSD liegt, gleich nachholen.
   useEffect(() => {
@@ -353,8 +354,9 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
           </label>
         </div>
         <p className="ablage">
-          Die Ada prüft jeden Scan nach dem Upload in LCC Studio, in jedem Schritt nur bei ruhiger Stage (kein nDisplay, kein Dreh).
-          Nachbestellen geht auf der Seite Scans.
+          Import: Die Ada prüft den Scan und legt ihn in LCC Studio als Projekt an (beste Qualität, Warteliste), ohne zu rechnen. Volle
+          Berechnung: rechnet nacheinander und legt den Export im Projekt unter 10_SCANS ab. Beides nur bei ruhiger Stage (kein nDisplay,
+          kein Dreh); nachbestellen geht auf der Seite Scans.
         </p>
       </section>
 
@@ -507,7 +509,7 @@ const uploadText = (u: UploadStand | null, nasDa: boolean): { ton: Ton; text: st
 
 function adaText(x: ScanEintrag): { ton: Ton; text: string; titel?: string } {
   if (!x.auftrag) return { ton: "leise", text: x.kopien.some((k) => k.netz) ? "Nicht bestellt" : "Nach dem Upload" };
-  const st = STUFE_TEXT[x.auftrag.stufe];
+  const st = STUFE_KURZ[x.auftrag.stufe];
   const e: AdaErgebnis | null = x.ergebnis && "Ok" in x.ergebnis ? x.ergebnis.Ok : null;
   if (x.ergebnis && "Err" in x.ergebnis) return { ton: "fehler", text: "Ergebnis der Ada nicht lesbar", titel: x.ergebnis.Err };
   if (!e || !x.ergebnisAktuell) {
@@ -525,8 +527,9 @@ function adaText(x: ScanEintrag): { ton: Ton; text: string; titel?: string } {
   if (e.zustand === "wartet") return { ton: "leise", text: `Ada hat ihn vorgemerkt · ${st}` };
   if (e.zustand === "fehler") return { ton: "fehler", text: `Fehler auf der Ada · ${st}`, titel: befunde };
   if (e.zustand === "fertig") {
-    if (e.ampel === "gruen") return { ton: "ok", text: `Ada: grün · ${st}`, titel: befunde };
-    if (e.ampel === "gelb") return { ton: "warn", text: `Ada: gelb · ${st}`, titel: befunde };
+    const aus = e.ausgabe ? ` · Export im Projekt: ${e.ausgabe}` : "";
+    if (e.ampel === "gruen") return { ton: "ok", text: `Ada: grün · ${st}${aus}`, titel: befunde };
+    if (e.ampel === "gelb") return { ton: "warn", text: `Ada: gelb · ${st}${aus}`, titel: befunde };
     if (e.ampel === "rot") return { ton: "rot", text: `Ada: rot · ${st}`, titel: befunde };
     if (e.ampel === "ungetestet") return { ton: "leise", text: `Ada: LCC-Version ungetestet · ${st}`, titel: e.lccVersion ?? undefined };
   }
@@ -555,7 +558,7 @@ export function ScansSeite() {
           for (const x of l) {
             const lokal = x.kopien.find((k) => !k.netz);
             if (!lokal || x.kopien.some((k) => k.netz) || s.posten.some((p) => p.scan === x.scan)) continue;
-            s.hochladen(lokal.pfad, x.scan, gemerkt<Stufe>("scanStufe", "import"), x.zusammenfassung?.mindestKopien ?? 2);
+            s.hochladen(lokal.pfad, x.scan, angeboten(gemerkt<Stufe>("scanStufe", "import")), x.zusammenfassung?.mindestKopien ?? 2);
           }
       })
       .catch((err) => setMeldung(String(err)))
@@ -632,7 +635,7 @@ export function ScansSeite() {
                 const a = adaText(x);
                 const posten = s.posten.find((p) => p.scan === x.scan);
                 const kannHoch = !!lokal && !!s.nasBasis && x.upload?.art !== "fertig" && x.upload?.art !== "abweichend";
-                const hoeher = x.auftrag ? STUFEN.filter((st) => STUFEN.indexOf(st) > STUFEN.indexOf(x.auftrag!.stufe)) : [];
+                const hoeher = x.auftrag ? STUFEN.filter((st) => stufeIndex(st) > stufeIndex(x.auftrag!.stufe)) : [];
                 return (
                   <tr key={x.pfad}>
                     <td>
@@ -669,13 +672,14 @@ export function ScansSeite() {
                         <span className="unterzeile">
                           {hoeher.map((st) => (
                             <button key={st} className="knopf knopf-klein" onClick={() => bestellen(x, st)}>
-                              {STUFE_TEXT[st]} bestellen
+                              {st === "voll" ? "Volle Berechnung bestellen" : `${STUFE_KURZ[st]} bestellen`}
                             </button>
                           ))}
                         </span>
                       )}
                     </td>
                     <td className="spalte-aktion">
+                      <OrdnerZeigen pfad={(nas ?? lokal)?.pfad} />
                       {kannHoch && (!posten || posten.zustand === "fertig" || posten.zustand === "fehler") && (
                         <button
                           className="knopf knopf-klein"
@@ -750,12 +754,28 @@ function PostenStand({ p }: { p: UploadPosten }) {
   return (
     <>
       <Status ton="ok">Auf dem NAS, geprüft</Status>
+      {p.ergebnis?.ziel && (
+        <span className="unterzeile">
+          <OrdnerZeigen pfad={p.ergebnis.ziel} text />
+        </span>
+      )}
       <span className="unterzeile">
         <Status ton="leise" title="Die Ada holt den Scan, sobald sie an ist und die Stage ruhig ist. Ihr Ergebnis steht auf der Seite Scans.">
-          {a ? `Für die Ada vorgemerkt (${STUFE_TEXT[a.stufe]}) · wartet auf die Ada` : "Für die Ada vorgemerkt · Stand auf der Seite Scans"}
+          {a ? `Für die Ada vorgemerkt (${STUFE_KURZ[a.stufe]}) · wartet auf die Ada` : "Für die Ada vorgemerkt · Stand auf der Seite Scans"}
         </Status>
       </span>
     </>
+  );
+}
+
+/** Öffnet den Scanordner im Finder bzw. Explorer (Marlon 04.12.2026: Scans bleiben auf F:, aber gut auffindbar). */
+function OrdnerZeigen({ pfad, text = false }: { pfad: string | undefined; text?: boolean }) {
+  if (!pfad) return null;
+  const wort = navigator.userAgent.includes("Windows") ? "Im Explorer zeigen" : "Im Finder zeigen";
+  return (
+    <button className={text ? "verweis" : "knopf knopf-klein"} title={pfad} onClick={() => openPath(pfad).catch(() => {})}>
+      <FolderOpen size={text ? 12 : 14} strokeWidth={2} aria-hidden /> {wort}
+    </button>
   );
 }
 
@@ -764,7 +784,7 @@ function fehlendeHochladen(s: ReturnType<typeof useScans>, liste: ScanAufKamera[
   for (const x of liste) {
     const lokal = x.kopien.find((k) => !k.netz && k.zusammenfassung);
     if (!lokal || x.kopien.some((k) => k.netz) || s.posten.some((p) => p.scan === x.ordner)) continue;
-    s.hochladen(lokal.pfad, x.ordner, gemerkt<Stufe>("scanStufe", "import"), lokal.zusammenfassung?.mindestKopien ?? 2);
+    s.hochladen(lokal.pfad, x.ordner, angeboten(gemerkt<Stufe>("scanStufe", "import")), lokal.zusammenfassung?.mindestKopien ?? 2);
   }
 }
 
@@ -938,7 +958,7 @@ export function UploadBlock() {
                     <Pfad pfad={p.quelle} />
                   </span>
                 </td>
-                <td>{STUFE_TEXT[p.stufe]}</td>
+                <td>{STUFE_KURZ[p.stufe]}</td>
                 <td>
                   <PostenStand p={p} />
                   {p.fehler && p.zustand !== "laeuft" && <span className="unterzeile leise">{p.fehler}</span>}
