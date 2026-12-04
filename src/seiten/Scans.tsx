@@ -355,8 +355,8 @@ export function PortalCamAuftrag({ quelle }: { quelle: Quelle }) {
           </label>
         </div>
         <p className="ablage">
-          Die Ada prüft jeden Scan nach dem Upload in LCC Studio (Import); SLAM und volle Berechnung nur, wenn nDisplay nicht läuft. Nachbestellen
-          geht auf der Seite Scans.
+          Die Ada prüft jeden Scan nach dem Upload in LCC Studio, in jedem Schritt nur bei ruhiger Stage (kein nDisplay, kein Dreh).
+          Nachbestellen geht auf der Seite Scans.
         </p>
       </section>
 
@@ -516,7 +516,7 @@ function adaText(x: ScanEintrag): { ton: Ton; text: string; titel?: string } {
     return { ton: "leise", text: `Wartet auf die Ada · ${st}, bestellt ${datumZeit(x.auftrag.erstellt)}` };
   const befunde = e.befunde.map((b) => b.text).join(" · ") || undefined;
   if (e.zustand === "laeuft") return { ton: "laeuft", text: `Ada prüft · ${st}` };
-  if (e.zustand === "pausiert") return { ton: "leise", text: `Ada pausiert (nDisplay läuft) · ${st}` };
+  if (e.zustand === "pausiert") return { ton: "leise", text: `Ada wartet auf ruhige Stage · ${st}` };
   if (e.zustand === "wartet") return { ton: "leise", text: `Ada hat ihn vorgemerkt · ${st}` };
   if (e.zustand === "fehler") return { ton: "fehler", text: `Fehler auf der Ada · ${st}`, titel: befunde };
   if (e.zustand === "fertig") {

@@ -24,7 +24,7 @@ Gebaut ist der Kern (siehe KONZEPT Kapitel 14). Offen, in dieser Reihenfolge:
 
 ## PortalCam-Scans (Marlon 04.12.2026, KONZEPT 7i, Systemkarte „Scans der PortalCam“)
 
-- ~~Erkennen, je Scan geprüft nach `11_SCAN`, Ampel, fortsetzbarer Upload aufs NAS, Merkdatei, Ergebnis der Ada, Seite Scans~~ gebaut 04.12.2026 (Simulationen und drei echte Scans ohne Fehler)
+- ~~Erkennen, je Scan geprüft nach `11_SCAN`, Ampel, fortsetzbarer Upload aufs NAS, Merkdatei, Ergebnis der Ada, Seite Scans~~ gebaut 04.12.2026, Release 0.1.83 (Simulationen und drei echte Scans ohne Fehler)
 - **Test mit der echten PortalCam am Mac** (Marlon): Erkennen, Einlesen auf die externe SSD, Upload über ZeroTier mit einem absichtlichen Abbruch (WLAN aus), Merkdatei auf dem NAS, Ergebnis der Ada
 - Danach Release; später: Scans in Projektseite und Protokoll, Einsortieren aus `OHNE_DREHORT`, Zeilen in der gemeinsamen Datenbank (erst mit Marlon und dem Plate Assistant)
 
